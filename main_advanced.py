@@ -2160,8 +2160,11 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
             # Sync transponder model
             self._sync_transponder_from_satellite(sat)
             
-            # Create SatelliteOrbit object for tracking
-            if sat.sat_type in SATELLITE_TYPES:
+            # Create SatelliteOrbit object for tracking (preserve TLE orbit if imported)
+            tle_orb = getattr(sat, '_tle_orbit', None)
+            if tle_orb is not None:
+                self.satellite = tle_orb
+            elif sat.sat_type in SATELLITE_TYPES:
                 self.satellite = create_satellite_from_type(sat.sat_type)
     
     def _sync_transponder_from_satellite(self, sat):
@@ -2375,6 +2378,9 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
         """Destroy a tab's real content and replace with a lightweight placeholder."""
         if not self._tab_built.get(index):
             return
+        # Keep the 3D OpenGL tab alive across tab switches to avoid macOS VTK context teardown bugs
+        if len(self._tab_defs[index]) > 2 and self._tab_defs[index][2]:
+            return
         _label = self._tab_defs[index][0]
         self.viz_tabs.blockSignals(True)
         current = self.viz_tabs.currentIndex()
@@ -2444,6 +2450,7 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
             self.update_transponder_noise_cascade()
             self.update_transponder_labels()
         elif label == "3D View":
+            self._3d_needs_full_rebuild = True
             self.update_3d_view()
         elif label == "Hub":
             self._refresh_hub_lists()
@@ -3396,6 +3403,15 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
         _mod_preset(self, preset_name)
 
 def main():
+    from gui.utils.qt_opengl_compat import (
+        configure_persistent_mplconfig,
+        configure_qt_opengl,
+        apply_pyvistaqt_compat_patches,
+    )
+    configure_persistent_mplconfig()
+    configure_qt_opengl()
+    apply_pyvistaqt_compat_patches()
+
     app = QApplication(sys.argv)
     app.setApplicationName("Sat-Link")
     app.setApplicationDisplayName("Sat-Link")
