@@ -213,12 +213,10 @@ def delete_user_preset(mw, preset_name):
 
 
 def load_preset(mw, preset_name, is_user_preset=False):
-    """Load a predefined scenario preset"""
     all_presets = get_all_presets()
-    
     if preset_name not in all_presets:
-        QMessageBox.warning(mw, "Load Error", f"Preset '{preset_name}' not found.")
-        return
+        QMessageBox.warning(mw, 'Load Error', f"Preset '{preset_name}' not found.")
+        return None
 
     preset = all_presets[preset_name]
     mw._block_all_signals(True)
@@ -248,12 +246,10 @@ def load_preset(mw, preset_name, is_user_preset=False):
         'coding': mw.coding_combo,
     }
 
-    # Apply values
     for key, value in preset.items():
         widget = spinner_map.get(key)
         if widget:
             if isinstance(widget, QComboBox):
-                # Check if item exists before setting
                 if widget.findText(str(value)) >= 0:
                     widget.setCurrentText(str(value))
             else:
@@ -261,28 +257,28 @@ def load_preset(mw, preset_name, is_user_preset=False):
 
     mw._block_all_signals(False)
 
-    # Update satellite object if type changed
     sat_type = preset.get('sat_type', 'GEO')
+    sat_lon = float(preset.get('sat_lon', 0.0))
+    sat_lat = float(preset.get('sat_lat', 0.0))
+    sat_alt = float(preset.get('altitude_km', 35786.0))
     if sat_type in SATELLITE_TYPES:
-        mw.satellite = create_satellite_from_type(sat_type)
+        mw.satellite = create_satellite_from_type(sat_type, sat_lon, sat_alt, sat_lat)
+        mw.satellite._ui_orbit_key = (sat_type, round(sat_lon, 6), round(sat_alt, 4), round(sat_lat, 6))
 
-    # Add preset as BaseStation and SatelliteConfig in the Hub tab
     if is_user_preset:
         display_name = preset_name
     else:
         display_name = BUILTIN_DISPLAY_NAMES.get(preset_name, preset_name)
 
-    # Clear previous selections so only the preset remains
     mw.base_stations.clear()
     mw.satellite_configs.clear()
 
-    # Create BaseStation from preset
     bs_name = f"{display_name} GS"
     bs_data = {
         'name': bs_name,
         'latitude': float(preset.get('gs_lat', 0.0)),
         'longitude': float(preset.get('gs_lon', 0.0)),
-        'height_km': 0.0,
+        'height_km': float(preset.get('gs_height_km', 0.0)),
         'tx_power_dbw': float(preset.get('uplink_tx_power_dbw', 10.0)),
         'tx_antenna_diameter_m': float(preset.get('uplink_antenna_m', 2.4)),
         'rx_antenna_diameter_m': float(preset.get('gs_rx_diameter_m', 1.2)),
@@ -294,14 +290,17 @@ def load_preset(mw, preset_name, is_user_preset=False):
     }
     mw.base_stations.append(BaseStation(**bs_data))
 
-    # Create SatelliteConfig from preset
-    sat_name = display_name if is_user_preset else display_name.replace("GEO ", "").replace("LEO ", "").replace("MEO ", "") + " Sat"
+    sat_name = (
+        display_name
+        if is_user_preset
+        else display_name.replace('GEO ', '').replace('LEO ', '').replace('MEO ', '') + ' Sat'
+    )
     sat_data = {
         'name': sat_name,
-        'sat_type': preset.get('sat_type', 'GEO'),
-        'altitude_km': float(preset.get('altitude_km', 35786)),
-        'latitude': float(preset.get('sat_lat', 0.0)),
-        'longitude': float(preset.get('sat_lon', 0.0)),
+        'sat_type': sat_type,
+        'altitude_km': sat_alt,
+        'latitude': sat_lat,
+        'longitude': sat_lon,
         'band': preset.get('band', 'Ku-band'),
         'uplink_freq_ghz': float(preset.get('uplink_freq_ghz', 14.0)),
         'downlink_freq_ghz': float(preset.get('downlink_freq_ghz', 12.0)),
@@ -312,22 +311,22 @@ def load_preset(mw, preset_name, is_user_preset=False):
         'tx_gain_dbi': float(preset.get('sat_tx_gain_dbi', 32.0)),
     }
     mw.satellite_configs.append(SatelliteConfig(**sat_data))
+    mw._3d_needs_full_rebuild = True
+    mw._3d_reframe_camera = True
 
-    # Refresh UI
     mw._refresh_combos()
     if hasattr(mw, 'bs_hub_list_layout'):
         mw._refresh_hub_lists()
 
-    # Select the newly created/updated items
     bs_idx = mw.bs1_combo.findText(bs_name)
     if bs_idx >= 0:
         mw.bs1_combo.setCurrentIndex(bs_idx)
         mw.bs2_combo.setCurrentIndex(bs_idx)
-        
+
     sat_idx = mw.sat_combo.findText(sat_name)
     if sat_idx >= 0:
         mw.sat_combo.setCurrentIndex(sat_idx)
 
     mw.calculate_complete_link()
     mw.statusBar().showMessage(f" Preset loaded: {display_name}")
-    QMessageBox.information(mw, "Preset Loaded", f"Successfully loaded preset: {display_name}")
+    QMessageBox.information(mw, 'Preset Loaded', f"Successfully loaded preset: {display_name}")

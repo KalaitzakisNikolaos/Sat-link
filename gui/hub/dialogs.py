@@ -34,6 +34,8 @@ def edit_base_station(mw, index):
             mw._refresh_combos()
             mw._refresh_hub_lists()
             mw._rebuild_3d_visibility_panel()
+            mw._sync_from_selection()
+            mw.calculate_complete_link()
             mw.statusBar().showMessage(f"Base Station '{bs.name}' updated")
 
 

@@ -178,126 +178,150 @@ def create_tracking_cards(mw):
 
 
 def update_dashboard_cards(mw, results, params):
-    """Update dashboard metric cards with current results."""
+    '''Update dashboard metric cards with ITU-R P.618-based link availability.'''
     link_mode = params.get('link_mode', 'Full Link')
 
     if link_mode == 'Uplink Only':
         margin = results['uplink']['uplink_margin_db']
         cn0 = results['uplink']['uplink_cn0_db']
         ebn0 = results['uplink']['uplink_ebn0_db']
+        rain_db = results['uplink'].get('rain_atten_db', 0.0)
+        freq_ghz = params.get('uplink_frequency_ghz', 14.0)
+        rain_rate = params.get('uplink_rain_rate', 0.0)
     elif link_mode == 'Downlink Only':
         margin = results['downlink']['downlink_margin_db']
         cn0 = results['downlink']['downlink_cn0_db']
         ebn0 = results['downlink']['downlink_ebn0_db']
+        rain_db = results['downlink'].get('rain_atten_db', 0.0)
+        freq_ghz = params.get('downlink_frequency_ghz', 12.0)
+        rain_rate = params.get('downlink_rain_rate', 0.0)
     else:
         margin = results['total_margin_db']
         cn0 = results['total_cn0_db']
         ebn0 = results['total_ebn0_db']
+        rain_db = max(
+            results['uplink'].get('rain_atten_db', 0.0),
+            results['downlink'].get('rain_atten_db', 0.0),
+        )
+        freq_ghz = params.get('downlink_frequency_ghz', 12.0)
+        rain_rate = max(params.get('uplink_rain_rate', 0.0), params.get('downlink_rain_rate', 0.0))
 
-    margin_color = "#4CAF50" if margin > 3 else "#FF9800" if margin > 0 else "#f44336"
-    mw.card_margin_label.setText(f"{margin:.1f} dB")
+    margin_color = '#4CAF50' if margin > 3 else ('#FF9800' if margin > 0 else '#f44336')
+    mw.card_margin_label.setText(f'{margin:.1f} dB')
     mw.card_margin_label.setStyleSheet(
-        f"color: {margin_color}; background: transparent; border: none; "
-        f"font-size: 13pt; font-weight: bold;")
+        f'color: {margin_color}; background: transparent; border: none; font-size: 13pt; font-weight: bold;'
+    )
 
-    mw.card_cn0_label.setText(f"{cn0:.1f} dB-Hz")
-    mw.card_ebn0_label.setText(f"{ebn0:.1f} dB")
+    mw.card_cn0_label.setText(f'{cn0:.1f} dB-Hz')
+    mw.card_ebn0_label.setText(f'{ebn0:.1f} dB')
 
-    # Availability estimate (simplified from rain margin)
-    if margin > 5:
-        avail = 99.99
-    elif margin > 3:
-        avail = 99.9
-    elif margin > 1:
-        avail = 99.5
-    elif margin > 0:
-        avail = 99.0
+    elevation = float(params.get('elevation_deg', 0.0))
+    clear_margin = float(margin) + max(float(rain_db), 0.0)
+    if clear_margin <= 0.0 or elevation <= 0.0:
+        avail = 0.0
     else:
-        avail = max(0, 95.0 + margin * 2)
-    mw.card_availability_label.setText(f"{avail:.2f} %")
+        a001 = 0.0
+        try:
+            r001 = max(float(rain_rate), 42.0)
+            a001 = float(
+                mw.link_budget.calculate_rain_attenuation(
+                    freq_ghz,
+                    elevation,
+                    r001,
+                    polarization_tilt_deg=params.get('polarization_tilt_deg', 45.0),
+                    station_height_km=params.get('gs_height_km', 0.0),
+                    rain_height_km=params.get('rain_height_km', 3.0),
+                )
+            )
+        except Exception:
+            a001 = max(float(rain_db), 1.0)
 
-    # Data rate
-    data_rate_mbps = params.get('data_rate_bps', 0) / 1e6
-    mw.card_data_rate_label.setText(f"{data_rate_mbps:.1f} Mbps")
+        if a001 <= 1e-4:
+            avail = 99.999
+        else:
+            # Invert ITU-R P.618-13 exceedance curve A(p) = A_001 * (p/0.01)^(-(0.655 + 0.033*ln(p) - 0.045*ln(A_001)))
+            p_grid = np.logspace(-3, 1.5, 400)  # 0.001% to ~31.6%
+            exp_t = 0.655 + 0.033 * np.log(p_grid) - 0.045 * np.log(max(a001, 0.01))
+            a_grid = a001 * ((p_grid / 0.01) ** (-exp_t))
+            # a_grid is strictly decreasing with p_grid; reverse for np.interp
+            p_out = float(np.interp(clear_margin, a_grid[::-1], p_grid[::-1]))
+            avail = float(np.clip(100.0 - p_out, 0.0, 99.999))
 
-    # Elevation
-    elevation = params.get('elevation_deg', 0)
-    mw.card_elevation_label.setText(f"{elevation:.1f}\u00b0")
+    mw.card_availability_label.setText(f'{avail:.2f} %')
+
+    data_rate_mbps = params.get('data_rate_bps', 0) / 1000000.0
+    mw.card_data_rate_label.setText(f'{data_rate_mbps:.1f} Mbps')
+
+    mw.card_elevation_label.setText(f'{elevation:.1f}°')
 
 
 def update_tracking_cards(mw):
-    """Compute and display satellite-to-ground tracking data."""
     from models.orbit import create_satellite_from_type
 
     try:
         if mw.satellite is None:
             sat_type = mw.sat_type_combo.currentText()
-            mw.satellite = create_satellite_from_type(sat_type)
+            sat_lon = mw.sat_lon_spin.value() if hasattr(mw, 'sat_lon_spin') else 0.0
+            sat_alt = mw.altitude_spin.value() if hasattr(mw, 'altitude_spin') else None
+            sat_lat = mw.sat_lat_spin.value() if hasattr(mw, 'sat_lat_spin') else 0.0
+            mw.satellite = create_satellite_from_type(sat_type, sat_lon, sat_alt, sat_lat)
 
         gs_lat = mw.gs_lat_spin.value()
         gs_lon = mw.gs_lon_spin.value()
+        gs_height = mw.gs_height_spin.value() if hasattr(mw, 'gs_height_spin') else 0.0
         ul_freq_ghz = mw.uplink_freq_spin.value()
         dl_freq_ghz = mw.frequency_spin.value()
-        ul_freq_hz = ul_freq_ghz * 1e9
-        dl_freq_hz = dl_freq_ghz * 1e9
+        ul_freq_hz = ul_freq_ghz * 1000000000.0
+        dl_freq_hz = dl_freq_ghz * 1000000000.0
         t = mw.current_time
 
-        # Look angles
-        look = mw.satellite.calculate_look_angles(gs_lat, gs_lon, 0, t)
+        look = mw.satellite.calculate_look_angles(gs_lat, gs_lon, gs_height, t)
         distance_km = look['range']
         azimuth_deg = look['azimuth']
         elevation_deg = look['elevation']
         visible = look['visible']
 
-        # Doppler shift
-        doppler_ul_hz = mw.satellite.calculate_doppler_shift(ul_freq_hz, gs_lat, gs_lon, t)
-        doppler_dl_hz = mw.satellite.calculate_doppler_shift(dl_freq_hz, gs_lat, gs_lon, t)
-        doppler_ul_khz = doppler_ul_hz / 1e3
-        doppler_dl_khz = doppler_dl_hz / 1e3
+        doppler_ul_hz = mw.satellite.calculate_doppler_shift(ul_freq_hz, gs_lat, gs_lon, t, gs_height)
+        doppler_dl_hz = mw.satellite.calculate_doppler_shift(dl_freq_hz, gs_lat, gs_lon, t, gs_height)
+        doppler_ul_khz = doppler_ul_hz / 1000.0
+        doppler_dl_khz = doppler_dl_hz / 1000.0
 
-        # Satellite velocity magnitude
         vel = mw.satellite.get_satellite_velocity_eci(t)
         vel_mag = np.linalg.norm(vel)
 
-        # Sub-satellite point
         pos_eci = mw.satellite.get_satellite_position_eci(t)
         pos_ecef = mw.satellite._eci_to_ecef(pos_eci, t)
         r = np.linalg.norm(pos_ecef)
-        sub_lat = np.degrees(np.arcsin(pos_ecef[2] / r))
+        sub_lat = np.degrees(np.arcsin(np.clip(pos_ecef[2] / r, -1.0, 1.0)))
         sub_lon = np.degrees(np.arctan2(pos_ecef[1], pos_ecef[0]))
 
-        # Format distance
         if distance_km > 10000:
-            dist_text = f"{distance_km/1000:.1f} \u00d710\u00b3 km"
+            dist_text = f"{distance_km / 1000:.1f} ×10³ km"
         else:
             dist_text = f"{distance_km:.1f} km"
 
         if visible and elevation_deg >= 5:
-            dist_color = "#10b981"
+            dist_color = '#10b981'
         elif visible:
-            dist_color = "#f59e0b"
+            dist_color = '#f59e0b'
         else:
-            dist_color = "#ef4444"
+            dist_color = '#ef4444'
 
         mw.track_distance_label.setText(dist_text)
         mw.track_distance_label.setStyleSheet(
-            f"color: {dist_color}; background: transparent; border: none; "
-            f"font-size: 13pt; font-weight: bold;")
+            f"color: {dist_color}; background: transparent; border: none; font-size: 13pt; font-weight: bold;"
+        )
 
-        mw.track_azimuth_label.setText(f"{azimuth_deg:.1f}\u00b0")
-
-        el_color = ("#10b981" if elevation_deg > 10
-                     else "#f59e0b" if elevation_deg > 0
-                     else "#ef4444")
-        mw.track_elevation_label.setText(f"{elevation_deg:.1f}\u00b0")
+        mw.track_azimuth_label.setText(f"{azimuth_deg:.1f}°")
+        el_color = '#10b981' if elevation_deg > 10 else '#f59e0b' if elevation_deg > 0 else '#ef4444'
+        mw.track_elevation_label.setText(f"{elevation_deg:.1f}°")
         mw.track_elevation_label.setStyleSheet(
-            f"color: {el_color}; background: transparent; border: none; "
-            f"font-size: 13pt; font-weight: bold;")
+            f"color: {el_color}; background: transparent; border: none; font-size: 13pt; font-weight: bold;"
+        )
 
         mw.track_doppler_ul_label.setText(f"{doppler_ul_khz:+.2f} kHz")
         mw.track_doppler_dl_label.setText(f"{doppler_dl_khz:+.2f} kHz")
         mw.track_velocity_label.setText(f"{vel_mag:.2f} km/s")
-        mw.track_lat_lon_label.setText(f"{sub_lat:.1f}\u00b0, {sub_lon:.1f}\u00b0")
-
+        mw.track_lat_lon_label.setText(f"{sub_lat:.1f}°, {sub_lon:.1f}°")
     except Exception:
-        pass  # Silently skip if satellite not yet initialized
+        pass
