@@ -214,17 +214,17 @@ def _slider_moved(mw, val):
 # ── lightweight animation update ─────────────────────────────────────────
 
 def update_orbit_anim_only(mw):
-    """Redraw sun, satellite icon and footprint without touching the base map."""
     if not hasattr(mw, 'orbit_canvas'):
-        return
+        return None
     ax = mw.orbit_canvas.axes
     cache = getattr(mw, 'orbit_artists', {})
 
-    # remove old dynamic artists
     for key in ('sun', 'terminator', 'sat_icon', 'footprint'):
-        for a in (cache.get(key) or []):
-            try: a.remove()
-            except: pass
+        for a in cache.get(key) or []:
+            try:
+                a.remove()
+            except Exception:
+                pass
         cache[key] = []
     mw.orbit_artists = cache
 
@@ -240,27 +240,27 @@ def update_orbit_anim_only(mw):
             eci = sat.get_satellite_position_eci(mw.current_time)
             ecef = sat._eci_to_ecef(eci, mw.current_time)
             r = np.linalg.norm(ecef)
-            lat = np.degrees(np.arcsin(ecef[2] / r))
+            lat = np.degrees(np.arcsin(np.clip(ecef[2] / r, -1.0, 1.0)))
             lon = np.degrees(np.arctan2(ecef[1], ecef[0]))
-            alt = r - 6371.0
+            alt = r - 6378.137
 
             _draw_footprint(ax, lat, lon, alt, cache)
-            (ic,) = ax.plot(lon, lat, '*', color='#FFD700', markersize=15,
-                            markeredgecolor='#E65100', markeredgewidth=1.5, zorder=6)
+            (ic,) = ax.plot(
+                lon, lat, '*', color='#FFD700', markersize=15,
+                markeredgecolor='#E65100', markeredgewidth=1.5, zorder=6
+            )
             cache['sat_icon'] = [ic]
-    except:
+    except Exception:
         pass
 
-    # sync slider / label
     if hasattr(mw, 'orbit_time_slider') and not getattr(mw, '_slider_dragging', False):
         mw.orbit_time_slider.blockSignals(True)
-        mw.orbit_time_slider.setValue(int(mw.current_time) % (24 * 3600))
+        mw.orbit_time_slider.setValue(int(mw.current_time) % 86400)
         mw.orbit_time_slider.blockSignals(False)
         mw.lbl_orbit_time.setText(_hms(mw.current_time))
 
     if hasattr(mw, 'btn_orbit_play'):
-        mw.btn_orbit_play.setText(
-            "\u23f8" if getattr(mw, 'animation_running', False) else "\u25b6")
+        mw.btn_orbit_play.setText('⏸' if getattr(mw, 'animation_running', False) else '▶')
 
     mw.orbit_canvas.draw_idle()
 
@@ -268,43 +268,50 @@ def update_orbit_anim_only(mw):
 # ── full redraw ───────────────────────────────────────────────────────────
 
 def update_orbit_plot(mw):
-    """Full redraw: map, ground track, stations, dynamic overlay."""
     if mw.satellite is None:
-        mw.satellite = create_satellite_from_type(mw.sat_type_combo.currentText())
+        sat_type = mw.sat_type_combo.currentText()
+        sat_lon = mw.sat_lon_spin.value() if hasattr(mw, 'sat_lon_spin') else 0.0
+        sat_alt = mw.altitude_spin.value() if hasattr(mw, 'altitude_spin') else None
+        sat_lat = mw.sat_lat_spin.value() if hasattr(mw, 'sat_lat_spin') else 0.0
+        mw.satellite = create_satellite_from_type(sat_type, sat_lon, sat_alt, sat_lat)
 
     ax = mw.orbit_canvas.axes
     ax.clear()
     ax.set_facecolor('#c8ddf0')
     _draw_map(ax)
 
-    # ground track
     lats, lons = mw.satellite.calculate_ground_track(num_points=500, duration_hours=24)
     for i, (sl, sn) in enumerate(_split_antimeridian(lats, lons)):
-        ax.plot(sn, sl, color='#d32f2f', linewidth=2.0, alpha=0.8, zorder=4,
-                label='Ground Track' if i == 0 else None)
+        ax.plot(
+            sn, sl, color='#d32f2f', linewidth=2.0, alpha=0.8, zorder=4,
+            label='Ground Track' if i == 0 else None
+        )
 
-    # dynamic overlay
     update_orbit_anim_only(mw)
 
-    # base stations
     if hasattr(mw, 'base_stations'):
         for i, bs in enumerate(mw.base_stations):
-            ax.plot(bs.longitude, bs.latitude, '^', color='#1976D2', markersize=10,
-                    markeredgecolor='white', markeredgewidth=1.5, zorder=5,
-                    label='Ground Station' if i == 0 else None)
-            ax.text(bs.longitude + 2, bs.latitude + 2, bs.name,
-                    color='#0D47A1', fontsize=9, fontweight='bold', zorder=5)
+            ax.plot(
+                bs.longitude, bs.latitude, '^', color='#1976D2', markersize=10,
+                markeredgecolor='white', markeredgewidth=1.5, zorder=5,
+                label='Ground Station' if i == 0 else None
+            )
+            ax.text(
+                bs.longitude + 2, bs.latitude + 2, bs.name,
+                color='#0D47A1', fontsize=9, fontweight='bold', zorder=5
+            )
     else:
-        ax.plot(mw.gs_lon_spin.value(), mw.gs_lat_spin.value(), '^', markersize=10,
-                color='#1976D2', markeredgecolor='white', zorder=5, label='Ground Station')
+        ax.plot(
+            mw.gs_lon_spin.value(), mw.gs_lat_spin.value(), '^', markersize=10,
+            color='#1976D2', markeredgecolor='white', zorder=5, label='Ground Station'
+        )
 
-    ax.set_xlabel('Longitude (\u00b0)')
-    ax.set_ylabel('Latitude (\u00b0)')
+    ax.set_xlabel('Longitude (°)')
+    ax.set_ylabel('Latitude (°)')
     name = getattr(mw.satellite, 'name', mw.sat_type_combo.currentText())
-    ax.set_title(f'{name} - Ground Track & Visibility', fontweight='bold')
+    ax.set_title(f"{name} - Ground Track & Visibility", fontweight='bold')
     ax.grid(True, alpha=0.3, linestyle='--')
 
-    # deduplicate legend entries
     h, l = ax.get_legend_handles_labels()
     by_label = dict(zip(l, h))
     ax.legend(by_label.values(), by_label.keys(), loc='lower left', fontsize=8)
