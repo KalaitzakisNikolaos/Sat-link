@@ -1867,116 +1867,127 @@ class AdvancedAnalysisDialog(QDialog):
         return tab
     
     def plot_interference_analysis(self):
-        """Adjacent satellite interference analysis with 4-panel output."""
+        '''Adjacent satellite interference analysis using downlink RX antenna diameter.'''
         fig = self.interference_canvas.figure
         fig.clear()
-        
+
         axes = fig.subplots(2, 2)
-        ax_ci_sweep, ax_ant_pattern, ax_degradation, ax_summary = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
-        
-        # Initialize interference calculator
+        ax_ci_sweep, ax_ant_pattern, ax_degradation, ax_summary = (
+            axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
+        )
+
         from models.link_budget import InterferenceCalculator
         asi = InterferenceCalculator(self.link_budget)
-        
+
         freq_ghz = self.params.get('downlink_frequency_ghz', 12.0)
-        ant_diam = self.params.get('gs_antenna_diameter_m', 1.2)
-        
-        # Default spacing for point analysis
-        current_spacing = 2.0  # degrees
-        
-        # Panel 1: C/I vs orbital spacing
-        sweep_data = asi.sweep_orbital_spacing(self.params, np.linspace(1, 10, 50))
+        ant_diam = self.params.get(
+            'gs_antenna_diameter_m_rx', self.params.get('gs_antenna_diameter_m', 1.2)
+        )
+        asi_params = dict(self.params)
+        asi_params['gs_antenna_diameter_m'] = ant_diam
+
+        current_spacing = 2.0
+
+        sweep_data = asi.sweep_orbital_spacing(asi_params, np.linspace(1, 10, 50))
         spacings = sweep_data['spacings_deg']
         ci_values = sweep_data['ci_db']
-        
-        # Plot C/I curve
-        ax_ci_sweep.plot(spacings, ci_values, color=IEEE_COLORS['primary'], 
-                        linewidth=2.5, label='Aggregate C/I (2 stars)')
-        
-        # Mark typical spacings
+
+        ax_ci_sweep.plot(
+            spacings, ci_values, color=IEEE_COLORS['primary'],
+            linewidth=2.5, label='Aggregate C/I (2 stars)'
+        )
+
         typical_spacings = [2.0, 3.0, 6.0]
         for sp in typical_spacings:
             val = np.interp(sp, spacings, ci_values)
             ax_ci_sweep.scatter([sp], [val], color=IEEE_COLORS['tertiary'], zorder=5)
-            ax_ci_sweep.annotate(f'{sp}°', (sp, val), xytext=(0, 10), 
-                                textcoords='offset points', ha='center', fontsize=8)
-            
+            ax_ci_sweep.annotate(
+                f'{sp}°', (sp, val), xytext=(0, 10),
+                textcoords='offset points', ha='center', fontsize=8
+            )
+
         ax_ci_sweep.set_xlabel('Orbital Spacing (degrees)', fontsize=10, fontweight='600')
         ax_ci_sweep.set_ylabel('C/I Ratio (dB)', fontsize=10, fontweight='600')
-        ax_ci_sweep.set_title('C/I vs. Orbital Spacing', fontsize=11,
-                             fontweight='600', color=IEEE_COLORS['primary'])
+        ax_ci_sweep.set_title(
+            'C/I vs. Orbital Spacing', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
         ax_ci_sweep.grid(True, alpha=0.3, linestyle='--')
         ax_ci_sweep.spines['top'].set_visible(False)
         ax_ci_sweep.spines['right'].set_visible(False)
-        
-        # Panel 2: off-axis antenna gain
-        theta = np.logspace(-1, 2, 200) # 0.1 to 100 degrees
+
+        theta = np.logspace(-1, 2, 200)
         gain_pattern = asi.itu_s465_gain(theta, ant_diam, freq_ghz)
-        
-        ax_ant_pattern.semilogx(theta, gain_pattern, color=IEEE_COLORS['secondary'],
-                               linewidth=2, label=f'ITU-R S.465 ({ant_diam}m)')
-        
-        # Mark current spacing gain
+
+        ax_ant_pattern.semilogx(
+            theta, gain_pattern, color=IEEE_COLORS['secondary'],
+            linewidth=2, label=f'ITU-R S.465 ({ant_diam}m)'
+        )
+
         g_off = asi.itu_s465_gain(current_spacing, ant_diam, freq_ghz)
-        ax_ant_pattern.scatter([current_spacing], [g_off], color=IEEE_COLORS['error'], s=50, zorder=5)
-        ax_ant_pattern.text(current_spacing*1.1, g_off, f' @{current_spacing}°', 
-                           color=IEEE_COLORS['error'], fontsize=8, va='center')
+        ax_ant_pattern.scatter(
+            [current_spacing], [g_off], color=IEEE_COLORS['error'], s=50, zorder=5
+        )
+        ax_ant_pattern.text(
+            current_spacing * 1.1, g_off, f' @{current_spacing}°',
+            color=IEEE_COLORS['error'], fontsize=8, va='center'
+        )
 
         ax_ant_pattern.set_xlabel('Off-axis Angle (degrees)', fontsize=10, fontweight='600')
         ax_ant_pattern.set_ylabel('Antenna Gain (dBi)', fontsize=10, fontweight='600')
-        ax_ant_pattern.set_title('Reference Antenna Pattern (ITU-R S.465)', fontsize=11,
-                                fontweight='600', color=IEEE_COLORS['primary'])
+        ax_ant_pattern.set_title(
+            'Reference Antenna Pattern (ITU-R S.465)', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
         ax_ant_pattern.grid(True, alpha=0.3, linestyle='--', which='both')
         ax_ant_pattern.spines['top'].set_visible(False)
         ax_ant_pattern.spines['right'].set_visible(False)
         ax_ant_pattern.set_xlim(0.1, 100)
         ax_ant_pattern.set_ylim(bottom=-15)
-        
-        # Panel 3: C/(N+I) degradation
-        # Calculate C/I at 2 deg
-        res_2deg = asi.calculate_aggregate_ci(self.params, current_spacing)
+
+        res_2deg = asi.calculate_aggregate_ci(asi_params, current_spacing)
         ci_2deg = res_2deg['aggregate_ci_db']
-        
-        # Get thermal C/N from results
-        cn_thermal = self.results.get('total_cn_db', 20.0) # Downlink C/N typically dominates
-        if isinstance(cn_thermal, dict): cn_thermal = 20.0
-            
-        # Calc Combined
+
+        cn_thermal = self.results.get('total_cn_db', 20.0)
+        if isinstance(cn_thermal, dict):
+            cn_thermal = 20.0
+
         cnir = asi.calculate_total_cnir(cn_thermal, ci_2deg)
         degradation = cn_thermal - cnir
-        
-        # Bar chart
+
         bars = ['Thermal C/N', 'Interference C/I', 'Total C/(N+I)']
         values = [cn_thermal, ci_2deg, cnir]
         colors = ['#cbd5e1', '#fca5a5', IEEE_COLORS['primary']]
-        
+
         x_pos = np.arange(len(bars))
         ax_degradation.bar(x_pos, values, color=colors, width=0.6)
-        
-        # Add labels on bars
+
         for i, v in enumerate(values):
-            ax_degradation.text(i, v + 0.5, f'{v:.1f} dB', ha='center', fontweight='bold', fontsize=9)
-            
+            ax_degradation.text(
+                i, v + 0.5, f'{v:.1f} dB',
+                ha='center', fontweight='bold', fontsize=9
+            )
+
         ax_degradation.set_xticks(x_pos)
         ax_degradation.set_xticklabels(bars, fontsize=9)
         ax_degradation.set_ylabel('Ratio (dB)', fontsize=10, fontweight='600')
-        ax_degradation.set_title(f'Link Degradation (@ {current_spacing}° spacing)', fontsize=11,
-                                fontweight='600', color=IEEE_COLORS['primary'])
+        ax_degradation.set_title(
+            f'Link Degradation (@ {current_spacing}° spacing)', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
         ax_degradation.spines['top'].set_visible(False)
         ax_degradation.spines['right'].set_visible(False)
         ax_degradation.grid(True, alpha=0.3, axis='y')
-        
-        # Panel 4: summary table
+
         ax_summary.axis('off')
-        
-        single_entry = res_2deg['entries'][0] # Check first interferer details
-        
+
+        single_entry = res_2deg['entries'][0]
         summary_data = [
             ['Analysis Spacing', f'{current_spacing}°'],
-            ['Antenna Diameter', f'{ant_diam} m'],
+            ['RX Antenna Diameter', f'{ant_diam} m'],
             ['Frequency', f'{freq_ghz} GHz'],
-            ['Off-axis Gain', f'{single_entry["g_rx_off_dbi"]:.1f} dBi'],
-            ['Discrimination', f'{single_entry["discrimination_db"]:.1f} dB'],
+            ['Off-axis Gain', f"{single_entry['g_rx_off_dbi']:.1f} dBi"],
+            ['Discrimination', f"{single_entry['discrimination_db']:.1f} dB"],
             ['Aggregate C/I', f'{ci_2deg:.1f} dB'],
             ['Thermal C/N', f'{cn_thermal:.1f} dB'],
             ['Total C/(N+I)', f'{cnir:.1f} dB'],
@@ -1984,37 +1995,40 @@ class AdvancedAnalysisDialog(QDialog):
             ['Num Interferers', '2 (±2°)'],
             ['Reference', 'ITU-R S.465-6 / S.1323'],
         ]
-        
+
         df_sum = pd.DataFrame(summary_data, columns=['Parameter', 'Value'])
-        
         col_widths = [0.55, 0.45]
         tbl = ax_summary.table(
             cellText=df_sum.values,
             colLabels=['Parameter', 'Value'],
             cellLoc='left', colLoc='center',
             loc='center',
-            colWidths=col_widths
+            colWidths=col_widths,
         )
         tbl.auto_set_font_size(False)
         tbl.set_fontsize(9)
         tbl.scale(1.0, 1.3)
-        
+
         for (row, col), cell in tbl.get_celld().items():
             cell.set_edgecolor('#e2e8f0')
             if row == 0:
                 cell.set_facecolor(IEEE_COLORS['primary'])
                 cell.set_text_props(color='white', fontweight='bold')
-            elif row == 8: # Degradation row
+            elif row == 8:
                 cell.set_facecolor('#fee2e2')
                 cell.set_text_props(color='#b91c1c', fontweight='bold')
             else:
                 cell.set_facecolor('#f8fafc' if row % 2 else '#ffffff')
 
-        ax_summary.set_title('Interference Budget Summary', fontsize=11, fontweight='600',
-                            color=IEEE_COLORS['primary'])
+        ax_summary.set_title(
+            'Interference Budget Summary', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
 
-        fig.suptitle('Adjacent Satellite Interference (ASI) Analysis',
-                    fontsize=14, fontweight='700', color=IEEE_COLORS['primary'], y=0.98)
+        fig.suptitle(
+            'Adjacent Satellite Interference (ASI) Analysis',
+            fontsize=14, fontweight='700', color=IEEE_COLORS['primary'], y=0.98
+        )
         fig.tight_layout(rect=[0, 0, 1, 0.96])
         self.interference_canvas.draw()
 
@@ -2038,116 +2052,127 @@ class AdvancedAnalysisDialog(QDialog):
         return tab
     
     def plot_interference_analysis(self):
-        """Cross-polarization interference analysis with 4-panel output."""
+        '''Adjacent satellite interference analysis using downlink RX antenna diameter.'''
         fig = self.interference_canvas.figure
         fig.clear()
-        
+
         axes = fig.subplots(2, 2)
-        ax_ci_sweep, ax_ant_pattern, ax_degradation, ax_summary = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
-        
-        # Initialize interference calculator
+        ax_ci_sweep, ax_ant_pattern, ax_degradation, ax_summary = (
+            axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
+        )
+
         from models.link_budget import InterferenceCalculator
         asi = InterferenceCalculator(self.link_budget)
-        
+
         freq_ghz = self.params.get('downlink_frequency_ghz', 12.0)
-        ant_diam = self.params.get('gs_antenna_diameter_m', 1.2)
-        
-        # Default spacing for point analysis
-        current_spacing = 2.0  # degrees
-        
-        # Panel 1: C/I vs orbital spacing
-        sweep_data = asi.sweep_orbital_spacing(self.params, np.linspace(1, 10, 50))
+        ant_diam = self.params.get(
+            'gs_antenna_diameter_m_rx', self.params.get('gs_antenna_diameter_m', 1.2)
+        )
+        asi_params = dict(self.params)
+        asi_params['gs_antenna_diameter_m'] = ant_diam
+
+        current_spacing = 2.0
+
+        sweep_data = asi.sweep_orbital_spacing(asi_params, np.linspace(1, 10, 50))
         spacings = sweep_data['spacings_deg']
         ci_values = sweep_data['ci_db']
-        
-        # Plot C/I curve
-        ax_ci_sweep.plot(spacings, ci_values, color=IEEE_COLORS['primary'], 
-                        linewidth=2.5, label='Aggregate C/I (2 stars)')
-        
-        # Mark typical spacings
+
+        ax_ci_sweep.plot(
+            spacings, ci_values, color=IEEE_COLORS['primary'],
+            linewidth=2.5, label='Aggregate C/I (2 stars)'
+        )
+
         typical_spacings = [2.0, 3.0, 6.0]
         for sp in typical_spacings:
             val = np.interp(sp, spacings, ci_values)
             ax_ci_sweep.scatter([sp], [val], color=IEEE_COLORS['tertiary'], zorder=5)
-            ax_ci_sweep.annotate(f'{sp}°', (sp, val), xytext=(0, 10), 
-                                textcoords='offset points', ha='center', fontsize=8)
-            
+            ax_ci_sweep.annotate(
+                f'{sp}°', (sp, val), xytext=(0, 10),
+                textcoords='offset points', ha='center', fontsize=8
+            )
+
         ax_ci_sweep.set_xlabel('Orbital Spacing (degrees)', fontsize=10, fontweight='600')
         ax_ci_sweep.set_ylabel('C/I Ratio (dB)', fontsize=10, fontweight='600')
-        ax_ci_sweep.set_title('C/I vs. Orbital Spacing', fontsize=11,
-                             fontweight='600', color=IEEE_COLORS['primary'])
+        ax_ci_sweep.set_title(
+            'C/I vs. Orbital Spacing', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
         ax_ci_sweep.grid(True, alpha=0.3, linestyle='--')
         ax_ci_sweep.spines['top'].set_visible(False)
         ax_ci_sweep.spines['right'].set_visible(False)
-        
-        # Panel 2: off-axis antenna gain
-        theta = np.logspace(-1, 2, 200) # 0.1 to 100 degrees
+
+        theta = np.logspace(-1, 2, 200)
         gain_pattern = asi.itu_s465_gain(theta, ant_diam, freq_ghz)
-        
-        ax_ant_pattern.semilogx(theta, gain_pattern, color=IEEE_COLORS['secondary'],
-                               linewidth=2, label=f'ITU-R S.465 ({ant_diam}m)')
-        
-        # Mark current spacing gain
+
+        ax_ant_pattern.semilogx(
+            theta, gain_pattern, color=IEEE_COLORS['secondary'],
+            linewidth=2, label=f'ITU-R S.465 ({ant_diam}m)'
+        )
+
         g_off = asi.itu_s465_gain(current_spacing, ant_diam, freq_ghz)
-        ax_ant_pattern.scatter([current_spacing], [g_off], color=IEEE_COLORS['error'], s=50, zorder=5)
-        ax_ant_pattern.text(current_spacing*1.1, g_off, f' @{current_spacing}°', 
-                           color=IEEE_COLORS['error'], fontsize=8, va='center')
+        ax_ant_pattern.scatter(
+            [current_spacing], [g_off], color=IEEE_COLORS['error'], s=50, zorder=5
+        )
+        ax_ant_pattern.text(
+            current_spacing * 1.1, g_off, f' @{current_spacing}°',
+            color=IEEE_COLORS['error'], fontsize=8, va='center'
+        )
 
         ax_ant_pattern.set_xlabel('Off-axis Angle (degrees)', fontsize=10, fontweight='600')
         ax_ant_pattern.set_ylabel('Antenna Gain (dBi)', fontsize=10, fontweight='600')
-        ax_ant_pattern.set_title('Reference Antenna Pattern (ITU-R S.465)', fontsize=11,
-                                fontweight='600', color=IEEE_COLORS['primary'])
+        ax_ant_pattern.set_title(
+            'Reference Antenna Pattern (ITU-R S.465)', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
         ax_ant_pattern.grid(True, alpha=0.3, linestyle='--', which='both')
         ax_ant_pattern.spines['top'].set_visible(False)
         ax_ant_pattern.spines['right'].set_visible(False)
         ax_ant_pattern.set_xlim(0.1, 100)
         ax_ant_pattern.set_ylim(bottom=-15)
-        
-        # Panel 3: C/(N+I) degradation
-        # Calculate C/I at 2 deg
-        res_2deg = asi.calculate_aggregate_ci(self.params, current_spacing)
+
+        res_2deg = asi.calculate_aggregate_ci(asi_params, current_spacing)
         ci_2deg = res_2deg['aggregate_ci_db']
-        
-        # Get thermal C/N from results
-        cn_thermal = self.results.get('total_cn_db', 20.0) # Downlink C/N typically dominates
-        if isinstance(cn_thermal, dict): cn_thermal = 20.0
-            
-        # Calc Combined
+
+        cn_thermal = self.results.get('total_cn_db', 20.0)
+        if isinstance(cn_thermal, dict):
+            cn_thermal = 20.0
+
         cnir = asi.calculate_total_cnir(cn_thermal, ci_2deg)
         degradation = cn_thermal - cnir
-        
-        # Bar chart
+
         bars = ['Thermal C/N', 'Interference C/I', 'Total C/(N+I)']
         values = [cn_thermal, ci_2deg, cnir]
         colors = ['#cbd5e1', '#fca5a5', IEEE_COLORS['primary']]
-        
+
         x_pos = np.arange(len(bars))
         ax_degradation.bar(x_pos, values, color=colors, width=0.6)
-        
-        # Add labels on bars
+
         for i, v in enumerate(values):
-            ax_degradation.text(i, v + 0.5, f'{v:.1f} dB', ha='center', fontweight='bold', fontsize=9)
-            
+            ax_degradation.text(
+                i, v + 0.5, f'{v:.1f} dB',
+                ha='center', fontweight='bold', fontsize=9
+            )
+
         ax_degradation.set_xticks(x_pos)
         ax_degradation.set_xticklabels(bars, fontsize=9)
         ax_degradation.set_ylabel('Ratio (dB)', fontsize=10, fontweight='600')
-        ax_degradation.set_title(f'Link Degradation (@ {current_spacing}° spacing)', fontsize=11,
-                                fontweight='600', color=IEEE_COLORS['primary'])
+        ax_degradation.set_title(
+            f'Link Degradation (@ {current_spacing}° spacing)', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
         ax_degradation.spines['top'].set_visible(False)
         ax_degradation.spines['right'].set_visible(False)
         ax_degradation.grid(True, alpha=0.3, axis='y')
-        
-        # Panel 4: summary table
+
         ax_summary.axis('off')
-        
-        single_entry = res_2deg['entries'][0] # Check first interferer details
-        
+
+        single_entry = res_2deg['entries'][0]
         summary_data = [
             ['Analysis Spacing', f'{current_spacing}°'],
-            ['Antenna Diameter', f'{ant_diam} m'],
+            ['RX Antenna Diameter', f'{ant_diam} m'],
             ['Frequency', f'{freq_ghz} GHz'],
-            ['Off-axis Gain', f'{single_entry["g_rx_off_dbi"]:.1f} dBi'],
-            ['Discrimination', f'{single_entry["discrimination_db"]:.1f} dB'],
+            ['Off-axis Gain', f"{single_entry['g_rx_off_dbi']:.1f} dBi"],
+            ['Discrimination', f"{single_entry['discrimination_db']:.1f} dB"],
             ['Aggregate C/I', f'{ci_2deg:.1f} dB'],
             ['Thermal C/N', f'{cn_thermal:.1f} dB'],
             ['Total C/(N+I)', f'{cnir:.1f} dB'],
@@ -2155,37 +2180,40 @@ class AdvancedAnalysisDialog(QDialog):
             ['Num Interferers', '2 (±2°)'],
             ['Reference', 'ITU-R S.465-6 / S.1323'],
         ]
-        
+
         df_sum = pd.DataFrame(summary_data, columns=['Parameter', 'Value'])
-        
         col_widths = [0.55, 0.45]
         tbl = ax_summary.table(
             cellText=df_sum.values,
             colLabels=['Parameter', 'Value'],
             cellLoc='left', colLoc='center',
             loc='center',
-            colWidths=col_widths
+            colWidths=col_widths,
         )
         tbl.auto_set_font_size(False)
         tbl.set_fontsize(9)
         tbl.scale(1.0, 1.3)
-        
+
         for (row, col), cell in tbl.get_celld().items():
             cell.set_edgecolor('#e2e8f0')
             if row == 0:
                 cell.set_facecolor(IEEE_COLORS['primary'])
                 cell.set_text_props(color='white', fontweight='bold')
-            elif row == 8: # Degradation row
+            elif row == 8:
                 cell.set_facecolor('#fee2e2')
                 cell.set_text_props(color='#b91c1c', fontweight='bold')
             else:
                 cell.set_facecolor('#f8fafc' if row % 2 else '#ffffff')
 
-        ax_summary.set_title('Interference Budget Summary', fontsize=11, fontweight='600',
-                            color=IEEE_COLORS['primary'])
+        ax_summary.set_title(
+            'Interference Budget Summary', fontsize=11,
+            fontweight='600', color=IEEE_COLORS['primary']
+        )
 
-        fig.suptitle('Adjacent Satellite Interference (ASI) Analysis',
-                    fontsize=14, fontweight='700', color=IEEE_COLORS['primary'], y=0.98)
+        fig.suptitle(
+            'Adjacent Satellite Interference (ASI) Analysis',
+            fontsize=14, fontweight='700', color=IEEE_COLORS['primary'], y=0.98
+        )
         fig.tight_layout(rect=[0, 0, 1, 0.96])
         self.interference_canvas.draw()
 

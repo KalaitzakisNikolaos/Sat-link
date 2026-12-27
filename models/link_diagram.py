@@ -7,19 +7,58 @@ import numpy as np
 from matplotlib.patches import Rectangle, FancyBboxPatch, Circle
 
 
-def draw_waterfall_detailed(ax, title, eirp, fspl, gaseous_loss, rain_loss,
-                            cloud_loss, scint_loss, pointing_loss, pol_loss,
-                            backoff, rx_gain, gt, cn0, is_uplink, color_theme):
-    """Waterfall bar chart of all individual gains and losses."""
+def draw_waterfall_detailed(
+    ax,
+    title,
+    eirp,
+    fspl,
+    gaseous_loss,
+    rain_loss,
+    cloud_loss,
+    scint_loss,
+    pointing_loss,
+    pol_loss,
+    backoff,
+    rx_gain,
+    gt,
+    cn0,
+    is_uplink,
+    color_theme,
+):
+    '''Waterfall bar chart where individual gains & losses sum accurately to reported C/N0.'''
     ax.set_facecolor('#fafafa')
 
     bo_label = 'IBO' if is_uplink else 'OBO'
 
-    labels = ['EIRP', f'-{bo_label}', 'FSPL', 'Gas', 'Rain', 'Cloud',
-              'Scint', 'Point', 'Pol', 'G/T', '+k', 'C/N\u2080']
+    # Match quadrature rain+scintillation combination used by calculate_total_atmospheric_loss
+    if rain_loss > 0 and scint_loss > 0:
+        rs_quad = float(np.sqrt(rain_loss ** 2 + scint_loss ** 2))
+        rs_scale = rs_quad / (rain_loss + scint_loss)
+        rain_bar = rain_loss * rs_scale
+        scint_bar = scint_loss * rs_scale
+    else:
+        rain_bar = rain_loss
+        scint_bar = scint_loss
+
+    # Do NOT double-count pointing_loss:
+    # - Uplink: gs_eirp_dbw already deducted pointing_loss + backoff -> show gross EIRP before both
+    # - Downlink: gs_gt_db already deducted pointing_loss -> show boresight G/T before pointing_loss
+    if is_uplink:
+        eirp_bar = eirp + backoff + pointing_loss
+        gt_bar = gt
+    else:
+        eirp_bar = eirp + backoff
+        gt_bar = gt + pointing_loss
+
+    k_boltz_db = 228.5991  # -10*log10(1.380649e-23)
+
+    labels = [
+        'EIRP', f'-{bo_label}', 'FSPL', 'Gas', 'Rain', 'Cloud',
+        'Scint', 'Point', 'Pol', 'G/T', '+k', 'C/N₀',
+    ]
     values = [
-        eirp + backoff, -backoff, -fspl, -gaseous_loss, -rain_loss,
-        -cloud_loss, -scint_loss, -pointing_loss, -pol_loss, gt, 228.6, 0,
+        eirp_bar, -backoff, -fspl, -gaseous_loss, -rain_bar,
+        -cloud_loss, -scint_bar, -pointing_loss, -pol_loss, gt_bar, k_boltz_db, 0,
     ]
 
     cumulative = [0]
@@ -47,29 +86,37 @@ def draw_waterfall_detailed(ax, title, eirp, fspl, gaseous_loss, rain_loss,
 
     for i, (lbl, val, cum) in enumerate(zip(labels[:-1], values[:-1], cumulative[:-1])):
         if abs(val) < 0.001:
-            ax.plot([i - bw/2, i + bw/2], [cum, cum],
-                    color='#BDBDBD', linewidth=1, alpha=0.5)
+            ax.plot(
+                [i - bw / 2, i + bw / 2], [cum, cum],
+                color='#BDBDBD', linewidth=1, alpha=0.5,
+            )
             continue
         bottom = cum if val >= 0 else cum + val
-        ax.bar(i, abs(val), bw, bottom=bottom, color=colors[i],
-               edgecolor='white', linewidth=1, alpha=0.85, zorder=3)
+        ax.bar(
+            i, abs(val), bw, bottom=bottom, color=colors[i],
+            edgecolor='white', linewidth=1, alpha=0.85, zorder=3,
+        )
 
-    ax.bar(n - 1, cn0, bw, bottom=0,
-           color=color_theme, edgecolor='white', linewidth=2, alpha=0.9, zorder=3)
+    ax.bar(
+        n - 1, cn0, bw, bottom=0,
+        color=color_theme, edgecolor='white', linewidth=2, alpha=0.9, zorder=3,
+    )
 
-    # connector lines
     for i in range(len(values) - 2):
         y1 = cumulative[i] + values[i]
-        ax.plot([i + bw/2, i + 1 - bw/2], [y1, y1],
-                color='gray', linestyle='--', linewidth=0.8, alpha=0.4)
+        ax.plot(
+            [i + bw / 2, i + 1 - bw / 2], [y1, y1],
+            color='gray', linestyle='--', linewidth=0.8, alpha=0.4,
+        )
 
-    # value table on right side
     display_vals = values[:-1] + [cn0]
     table_x = 1.02
     row_h = 1.0 / (n + 1)
-    ax.text(table_x, 1.0 - 0.5 * row_h, 'Value', fontsize=7,
-            fontweight='bold', color='#555', transform=ax.transAxes,
-            ha='left', va='center', family='monospace')
+    ax.text(
+        table_x, 1.0 - 0.5 * row_h, 'Value', fontsize=7,
+        fontweight='bold', color='#555', transform=ax.transAxes,
+        ha='left', va='center', family='monospace',
+    )
     for idx in range(n):
         y_frac = 1.0 - (idx + 1.5) * row_h
         val = display_vals[idx]
@@ -79,10 +126,12 @@ def draw_waterfall_detailed(ax, title, eirp, fspl, gaseous_loss, rain_loss,
             txt = '  0.0 dB'
         else:
             txt = f'{val:+.1f} dB'
-        ax.text(table_x, y_frac, f'{labels[idx]:>5s}  {txt}',
-                fontsize=6.5, fontweight='bold', color=colors[idx],
-                transform=ax.transAxes, ha='left', va='center',
-                family='monospace')
+        ax.text(
+            table_x, y_frac, f'{labels[idx]:>5s}  {txt}',
+            fontsize=6.5, fontweight='bold', color=colors[idx],
+            transform=ax.transAxes, ha='left', va='center',
+            family='monospace',
+        )
 
     ax.set_xticks(x_pos)
     ax.set_xticklabels(labels, fontsize=7, rotation=35, ha='right')

@@ -415,26 +415,27 @@ HPA_CHARACTERISTICS = {
 
 # DVB-S2/S2X Eb/N0 Requirements (ITU-R S.1328, ETSI EN 302 307)
 MODCOD_REQUIREMENTS = {
-    # Format: 'modulation_coding': {'ebn0_required': dB, 'spectral_eff': bits/s/Hz}
-    'QPSK_1/4': {'ebn0_required': -2.35, 'spectral_eff': 0.49},
-    'QPSK_1/3': {'ebn0_required': -1.24, 'spectral_eff': 0.66},
-    'QPSK_2/5': {'ebn0_required': -0.30, 'spectral_eff': 0.79},
-    'QPSK_1/2': {'ebn0_required': 1.00, 'spectral_eff': 0.99},
-    'QPSK_3/5': {'ebn0_required': 2.23, 'spectral_eff': 1.19},
-    'QPSK_2/3': {'ebn0_required': 3.10, 'spectral_eff': 1.32},
-    'QPSK_3/4': {'ebn0_required': 4.03, 'spectral_eff': 1.49},
-    'QPSK_4/5': {'ebn0_required': 4.68, 'spectral_eff': 1.59},
-    'QPSK_5/6': {'ebn0_required': 5.18, 'spectral_eff': 1.65},
-    '8PSK_3/5': {'ebn0_required': 5.50, 'spectral_eff': 1.78},
-    '8PSK_2/3': {'ebn0_required': 6.62, 'spectral_eff': 1.98},
-    '8PSK_3/4': {'ebn0_required': 7.91, 'spectral_eff': 2.23},
-    '16APSK_2/3': {'ebn0_required': 8.97, 'spectral_eff': 2.64},
-    '16APSK_3/4': {'ebn0_required': 10.21, 'spectral_eff': 2.97},
-    '16APSK_4/5': {'ebn0_required': 11.03, 'spectral_eff': 3.17},
-    '16APSK_5/6': {'ebn0_required': 11.61, 'spectral_eff': 3.30},
-    '32APSK_3/4': {'ebn0_required': 12.73, 'spectral_eff': 3.70},
-    '32APSK_4/5': {'ebn0_required': 13.64, 'spectral_eff': 3.95},
-    '32APSK_5/6': {'ebn0_required': 14.28, 'spectral_eff': 4.12},
+    # Format: 'modulation_coding': {'ebn0_required': dB (true Eb/N0 = Es/N0 - 10*log10(spectral_eff)),
+    #                               'esn0_required': dB (DVB-S2 Es/N0), 'spectral_eff': bits/s/Hz}
+    'QPSK_1/4': {'ebn0_required': 0.75, 'esn0_required': -2.35, 'spectral_eff': 0.49},
+    'QPSK_1/3': {'ebn0_required': 0.56, 'esn0_required': -1.24, 'spectral_eff': 0.66},
+    'QPSK_2/5': {'ebn0_required': 0.72, 'esn0_required': -0.30, 'spectral_eff': 0.79},
+    'QPSK_1/2': {'ebn0_required': 1.04, 'esn0_required': 1.00, 'spectral_eff': 0.99},
+    'QPSK_3/5': {'ebn0_required': 1.47, 'esn0_required': 2.23, 'spectral_eff': 1.19},
+    'QPSK_2/3': {'ebn0_required': 1.89, 'esn0_required': 3.10, 'spectral_eff': 1.32},
+    'QPSK_3/4': {'ebn0_required': 2.30, 'esn0_required': 4.03, 'spectral_eff': 1.49},
+    'QPSK_4/5': {'ebn0_required': 2.67, 'esn0_required': 4.68, 'spectral_eff': 1.59},
+    'QPSK_5/6': {'ebn0_required': 3.01, 'esn0_required': 5.18, 'spectral_eff': 1.65},
+    '8PSK_3/5': {'ebn0_required': 3.00, 'esn0_required': 5.50, 'spectral_eff': 1.78},
+    '8PSK_2/3': {'ebn0_required': 3.65, 'esn0_required': 6.62, 'spectral_eff': 1.98},
+    '8PSK_3/4': {'ebn0_required': 4.43, 'esn0_required': 7.91, 'spectral_eff': 2.23},
+    '16APSK_2/3': {'ebn0_required': 4.75, 'esn0_required': 8.97, 'spectral_eff': 2.64},
+    '16APSK_3/4': {'ebn0_required': 5.48, 'esn0_required': 10.21, 'spectral_eff': 2.97},
+    '16APSK_4/5': {'ebn0_required': 6.02, 'esn0_required': 11.03, 'spectral_eff': 3.17},
+    '16APSK_5/6': {'ebn0_required': 6.42, 'esn0_required': 11.61, 'spectral_eff': 3.30},
+    '32APSK_3/4': {'ebn0_required': 7.05, 'esn0_required': 12.73, 'spectral_eff': 3.70},
+    '32APSK_4/5': {'ebn0_required': 7.67, 'esn0_required': 13.64, 'spectral_eff': 3.95},
+    '32APSK_5/6': {'ebn0_required': 8.13, 'esn0_required': 14.28, 'spectral_eff': 4.12},
 }
 
 # --- Monte Carlo simulation parameters --------------------------------------
@@ -549,25 +550,23 @@ MASENG_BAKKEN_PARAMS = {
 
 ITU_PFD_LIMITS = {
     # ITU Radio Regulations Article 21, Table 21-4
-    # PFD limits at Earth's surface (dBW/m²/4kHz) for GSO satellites
-    # Varies with elevation angle (0-90°)
+    # All PFD limits normalized to dBW/m²/4kHz (1 MHz bands converted via -10*log10(250) = -23.9794 dB)
+    # Piecewise linear ramp between 5° and 25° elevation per ITU RR Article 21
     'gso_limits': {
-        # Format: (freq_min_ghz, freq_max_ghz): {'pfd_low': at 0°, 'pfd_high': at 90°}
-        # PFD limit = pfd_low + (pfd_high - pfd_low) * sin²(elevation)
-        (3.4, 4.2):   {'pfd_low': -152.0, 'pfd_high': -152.0, 'name': 'C-band (3.4-4.2 GHz)'},
-        (4.5, 4.8):   {'pfd_low': -152.0, 'pfd_high': -148.0, 'name': 'C-band ext (4.5-4.8 GHz)'},
-        (10.7, 11.7): {'pfd_low': -150.0, 'pfd_high': -138.0, 'name': 'Ku-band low (10.7-11.7 GHz)'},
-        (11.7, 12.2): {'pfd_low': -148.0, 'pfd_high': -138.0, 'name': 'Ku-band mid (11.7-12.2 GHz)'},
-        (12.2, 12.75):{'pfd_low': -148.0, 'pfd_high': -138.0, 'name': 'Ku-band high (12.2-12.75 GHz)'},
-        (17.7, 19.7): {'pfd_low': -150.0, 'pfd_high': -138.0, 'name': 'Ka-band (17.7-19.7 GHz)'},
-        (37.5, 42.5): {'pfd_low': -120.0, 'pfd_high': -105.0, 'name': 'Q/V-band (37.5-42.5 GHz)'},
+        (3.4, 4.2):    {'pfd_low': -152.0, 'pfd_high': -142.0, 'name': 'C-band (3.4-4.2 GHz)'},
+        (4.5, 4.8):    {'pfd_low': -152.0, 'pfd_high': -142.0, 'name': 'C-band ext (4.5-4.8 GHz)'},
+        (10.7, 11.7):  {'pfd_low': -150.0, 'pfd_high': -138.0, 'name': 'Ku-band low (10.7-11.7 GHz)'},
+        (11.7, 12.2):  {'pfd_low': -148.0, 'pfd_high': -138.0, 'name': 'Ku-band mid (11.7-12.2 GHz)'},
+        (12.2, 12.75): {'pfd_low': -148.0, 'pfd_high': -138.0, 'name': 'Ku-band high (12.2-12.75 GHz)'},
+        (17.7, 21.2):  {'pfd_low': -150.0, 'pfd_high': -138.0, 'name': 'Ka-band (17.7-21.2 GHz)'},
+        (37.5, 42.5):  {'pfd_low': -143.9794, 'pfd_high': -128.9794, 'name': 'Q/V-band (37.5-42.5 GHz, /4kHz)'},
     },
     
-    # Non-GSO satellite PFD limits (ITU-R S.1428, Article 22)
+    # Non-GSO satellite PFD limits normalized to dBW/m²/4kHz (ITU-R S.1428, Article 21/22)
     'ngso_limits': {
         (10.7, 12.75): {'pfd_limit': -138.0, 'name': 'Ku-band NGSO'},
-        (17.8, 18.6):  {'pfd_limit': -115.0, 'name': 'Ka-band NGSO'},
-        (19.7, 20.2):  {'pfd_limit': -115.0, 'name': 'Ka-band NGSO ext'},
+        (17.8, 18.6):  {'pfd_limit': -138.9794, 'name': 'Ka-band NGSO (/4kHz)'},
+        (19.7, 20.2):  {'pfd_limit': -138.9794, 'name': 'Ka-band NGSO ext (/4kHz)'},
     },
 }
 

@@ -61,40 +61,47 @@ class BeamPattern:
         lons = beam_center_lon + ang * np.cos(theta) / np.cos(np.radians(beam_center_lat))
         return lats, lons
 
-    def calculate_eirp_contours(self, center_lat, center_lon,
-                                peak_eirp_dbw, num_contours=5,
-                                grid_res=200):
-        """EIRP map and contour levels over a lat/lon grid around beam center"""
+    def calculate_eirp_contours(self, center_lat, center_lon, peak_eirp_dbw, num_contours=5, grid_res=200):
+        '''EIRP map and contour levels over a lat/lon grid with accurate Earth-surface diameter & polar clamping.'''
         info = _BEAM_TYPES.get(self.beam_type, _BEAM_TYPES['Regional'])
-        diam_km = info['diameter_km']
+        diam_km = float(info['diameter_km'])
 
-        # beamwidth from footprint size at orbit altitude
-        bw = np.degrees(2 * np.arcsin(diam_km / (2 * (EARTH_RADIUS + self.altitude_km))))
+        # Earth-surface angular diameter (degrees) matching diam_km on sphere of radius EARTH_RADIUS
+        bw_surface_deg = float(np.degrees(min(diam_km / EARTH_RADIUS, np.pi)))
 
-        lat_ext = bw * 1.5
-        lon_ext = lat_ext / np.cos(np.radians(center_lat))
-        lats = np.linspace(center_lat - lat_ext, center_lat + lat_ext, grid_res)
+        lat_ext = min(bw_surface_deg * 1.5, 89.0)
+        cos_lat = max(float(np.cos(np.radians(center_lat))), 0.05)
+        lon_ext = min(lat_ext / cos_lat, 180.0)
+
+        lat_min = max(-90.0, center_lat - lat_ext)
+        lat_max = min(90.0, center_lat + lat_ext)
+        lats = np.linspace(lat_min, lat_max, grid_res)
         lons = np.linspace(center_lon - lon_ext, center_lon + lon_ext, grid_res)
         lon_g, lat_g = np.meshgrid(lons, lats)
 
-        dlat = lat_g - center_lat
-        dlon = (lon_g - center_lon) * np.cos(np.radians(center_lat))
-        dist = np.sqrt(dlat**2 + dlon**2)
+        # Great-circle angular distance (degrees) from beam center
+        lat1 = np.radians(center_lat)
+        lat2 = np.radians(lat_g)
+        dlon = np.radians(lon_g - center_lon)
+        cos_ang = np.sin(lat1) * np.sin(lat2) + np.cos(lat1) * np.cos(lat2) * np.cos(dlon)
+        dist = np.degrees(np.arccos(np.clip(cos_ang, -1.0, 1.0)))
 
-        pattern = self.beam_pattern_2d(dist, bw)
-        eirp = peak_eirp_dbw + 10 * np.log10(pattern + 1e-10)
+        pattern = self.beam_pattern_2d(dist, bw_surface_deg)
+        eirp = peak_eirp_dbw + 10.0 * np.log10(pattern + 1e-10)
 
         levels = np.linspace(peak_eirp_dbw - 12, peak_eirp_dbw, num_contours)
 
         return {
-            'lats': lats, 'lons': lons,
-            'lat_grid': lat_g, 'lon_grid': lon_g,
+            'lats': lats,
+            'lons': lons,
+            'lat_grid': lat_g,
+            'lon_grid': lon_g,
             'eirp_grid': eirp,
             'contour_levels': levels,
             'peak_eirp': peak_eirp_dbw,
             'beam_center': (center_lat, center_lon),
             'beam_diameter_km': diam_km,
-            'beamwidth_deg': bw,
+            'beamwidth_deg': bw_surface_deg,
         }
 
     def calculate_multispot_beams(self, beam_centers, peak_eirp_dbw):

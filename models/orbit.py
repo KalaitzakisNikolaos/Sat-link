@@ -56,28 +56,28 @@ class SatelliteOrbit:
         return period_sec / 60  # Return in minutes
     
     def _compute_j2_rates(self):
-        """Compute secular J2 rates on Ω, ω, and M (Vallado Eq. 9-41–43)."""
-        a = self.semi_major_axis  # km
-        e = self.eccentricity
+        a = float(self.semi_major_axis)
+        e = min(max(float(self.eccentricity), 0.0), 1.0 - 1e-12)
+        self.eccentricity = e
         i = np.radians(self.inclination)
-        
-        # Mean motion (rad/s)
-        n = np.sqrt(EARTH_MU / a**3)
-        
-        # Semi-latus rectum (km)
-        p = a * (1 - e**2)
-        
-        # Common factor
-        factor = 1.5 * n * EARTH_J2 * (EARTH_RADIUS / p)**2
-        
-        # RAAN rate (rad/s) — regression of nodes
+
+        # Station-kept circular equatorial GEO has zero secular longitudinal drift
+        geo_a = (EARTH_MU / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
+        if e < 1e-6 and abs(self.inclination) < 1e-4 and abs(a - geo_a) < 50.0:
+            self.raan_rate = 0.0
+            self.arg_perigee_rate = 0.0
+            self.mean_anomaly_rate_correction = 0.0
+            return
+
+        n = np.sqrt(EARTH_MU / (a ** 3))
+        p = a * (1.0 - e ** 2)
+        factor = 1.5 * n * EARTH_J2 * ((EARTH_RADIUS / p) ** 2)
+
         self.raan_rate = -factor * np.cos(i)
-        
-        # Argument of perigee rate (rad/s) — apsidal rotation
-        self.arg_perigee_rate = factor * (2.0 - 2.5 * np.sin(i)**2)
-        
-        # Mean anomaly correction rate (rad/s)
-        self.mean_anomaly_rate_correction = factor * np.sqrt(1 - e**2) * (1.0 - 1.5 * np.sin(i)**2)
+        self.arg_perigee_rate = factor * (2.0 - 2.5 * (np.sin(i) ** 2))
+        self.mean_anomaly_rate_correction = (
+            factor * np.sqrt(1.0 - e ** 2) * (1.0 - 1.5 * (np.sin(i) ** 2))
+        )
     
     def _get_atmospheric_density(self, altitude_km):
         """Exponential-model density in kg/m³ (US Std Atm 1976).  0 above 1000 km."""
@@ -209,31 +209,63 @@ class SatelliteOrbit:
         
         return np.array([vx_eci, vy_eci, vz_eci])
     
-    def _solve_kepler_equation(self, M, e, tolerance=1e-8, max_iter=50):
-        """Solve M = E − e·sin(E) via Newton-Raphson."""
-        E = M  # Initial guess
-        for _ in range(max_iter):
-            f = E - e * np.sin(E) - M
-            fp = 1 - e * np.cos(E)
-            E_new = E - f / fp
-            
-            if abs(E_new - E) < tolerance:
-                return E_new
+    def _solve_kepler_equation(self, M, e, tolerance=1e-08, max_iter=50):
+        '''Solve M = E - e*sin(E) via bracketed Halley/Newton-Raphson with bisection safeguard.'''
+        e_val = float(e)
+        if e_val < 0.0 or e_val >= 1.0:
+            e_val = min(max(e_val, 0.0), 1.0 - 1e-12)
+
+        two_pi = 2.0 * np.pi
+        M_mod = float(M) % two_pi
+        if e_val == 0.0 or M_mod == 0.0:
+            return M_mod
+
+        lo, hi = 0.0, two_pi
+        E = M_mod + 0.85 * e_val * (1.0 if np.sin(M_mod) >= 0.0 else -1.0)
+        if not (lo < E < hi):
+            E = 0.5 * (lo + hi)
+
+        n_iters = max(int(max_iter), 64)
+        for _ in range(n_iters):
+            sinE = np.sin(E)
+            cosE = np.cos(E)
+            f = E - e_val * sinE - M_mod
+            if abs(f) < tolerance:
+                return float(E)
+            if f < 0.0:
+                lo = E
+            else:
+                hi = E
+
+            fp = 1.0 - e_val * cosE
+            fpp = e_val * sinE
+            if abs(fp) > 1e-14:
+                denom = fp - 0.5 * f * fpp / fp
+                if abs(denom) > 1e-14:
+                    E_new = E - f / denom
+                else:
+                    E_new = E - f / fp
+            else:
+                E_new = 0.5 * (lo + hi)
+
+            if not (lo < E_new < hi):
+                E_new = 0.5 * (lo + hi)
+
+            if abs(E_new - E) < tolerance and abs(E_new - e_val * np.sin(E_new) - M_mod) < tolerance:
+                return float(E_new)
             E = E_new
-        
-        return E
+        return float(E)
     
     @staticmethod
-    def _eci_to_ecef(pos_eci, time_since_epoch_sec):
-        """Rotate ECI → ECEF via Greenwich Mean Sidereal Time."""
-        theta = EARTH_ROTATION_RATE * time_since_epoch_sec
+    def _eci_to_ecef(pos_eci, time_since_epoch_sec, *args, **kwargs):
+        '''Rotate ECI -> ECEF using GMST(epoch) + omega_E * t.'''
+        gmst0_rad = float(args[0]) if len(args) > 0 else float(kwargs.get('gmst0_rad', 0.0))
+        theta = gmst0_rad + EARTH_ROTATION_RATE * time_since_epoch_sec
         cos_t = np.cos(theta)
         sin_t = np.sin(theta)
-        
         x_ecef = cos_t * pos_eci[0] + sin_t * pos_eci[1]
         y_ecef = -sin_t * pos_eci[0] + cos_t * pos_eci[1]
         z_ecef = pos_eci[2]
-        
         return np.array([x_ecef, y_ecef, z_ecef])
     
     def calculate_ground_track(self, num_points=100, duration_hours=24):
@@ -266,60 +298,48 @@ class SatelliteOrbit:
         
         return np.array(lats), np.array(lons)
     
-    def calculate_look_angles(self, gs_lat_deg, gs_lon_deg, gs_alt_km=0,
-                             time_since_epoch_sec=0):
-        """Azimuth, elevation, range, and visibility from a ground station."""
-        # Satellite ECI → ECEF
+    def calculate_look_angles(self, gs_lat_deg, gs_lon_deg, gs_alt_km=0, time_since_epoch_sec=0):
         sat_pos_eci = self.get_satellite_position_eci(time_since_epoch_sec)
         sat_pos_ecef = self._eci_to_ecef(sat_pos_eci, time_since_epoch_sec)
-        
-        # Ground station ECEF (WGS-84)
+
         gs_pos_ecef = self._geodetic_to_ecef(gs_lat_deg, gs_lon_deg, gs_alt_km)
-        
-        # Range vector in ECEF
+
         range_vec = sat_pos_ecef - gs_pos_ecef
-        range_km = np.linalg.norm(range_vec)
-        
-        # Convert to topocentric SEZ coordinates
+        range_km = float(np.linalg.norm(range_vec))
+        if range_km < 1e-9:
+            return {
+                'azimuth': 0.0,
+                'elevation': 90.0,
+                'range': 0.0,
+                'visible': True,
+            }
+
         lat_rad = np.radians(gs_lat_deg)
         lon_rad = np.radians(gs_lon_deg)
-        
-        # ECEF → SEZ rotation matrix
+
         R = np.array([
-            [np.sin(lat_rad) * np.cos(lon_rad), 
-             np.sin(lat_rad) * np.sin(lon_rad), 
-             -np.cos(lat_rad)],
-            [-np.sin(lon_rad), 
-             np.cos(lon_rad), 
-             0],
-            [np.cos(lat_rad) * np.cos(lon_rad), 
-             np.cos(lat_rad) * np.sin(lon_rad), 
-             np.sin(lat_rad)]
+            [np.sin(lat_rad) * np.cos(lon_rad), np.sin(lat_rad) * np.sin(lon_rad), -np.cos(lat_rad)],
+            [-np.sin(lon_rad), np.cos(lon_rad), 0.0],
+            [np.cos(lat_rad) * np.cos(lon_rad), np.cos(lat_rad) * np.sin(lon_rad), np.sin(lat_rad)],
         ])
-        
-        sez = R @ range_vec
-        
-        # Calculate azimuth and elevation
-        s, e, z = sez
-        
-        elevation_rad = np.arcsin(z / range_km)
-        elevation_deg = np.degrees(elevation_rad)
-        
-        azimuth_rad = np.arctan2(e, -s)
-        azimuth_deg = np.degrees(azimuth_rad)
-        
-        # Normalize azimuth to [0, 360]
-        if azimuth_deg < 0:
-            azimuth_deg += 360
-        
-        # Check visibility (above horizon)
-        visible = elevation_deg > 0
-        
+
+        s, e, z = R @ range_vec
+
+        elevation_rad = np.arcsin(np.clip(z / range_km, -1.0, 1.0))
+        elevation_deg = float(np.degrees(elevation_rad))
+
+        if abs(e) < 1e-12 and abs(s) < 1e-12:
+            azimuth_deg = 0.0
+        else:
+            azimuth_deg = float(np.degrees(np.arctan2(e, -s)) % 360.0)
+
+        visible = elevation_deg > 0.0
+
         return {
             'azimuth': azimuth_deg,
             'elevation': elevation_deg,
             'range': range_km,
-            'visible': visible
+            'visible': visible,
         }
     
     def _geodetic_to_ecef(self, lat_deg, lon_deg, alt_km):
@@ -340,23 +360,15 @@ class SatelliteOrbit:
         
         return np.array([x, y, z])
     
-    def calculate_doppler_shift(self, frequency_hz, gs_lat_deg, gs_lon_deg,
-                               time_since_epoch_sec=0):
-        """Doppler shift in Hz.  Uses finite-difference radial velocity."""
-        dt = 1.0  # 1 second finite difference
-        
-        look1 = self.calculate_look_angles(gs_lat_deg, gs_lon_deg, 0, 
-                                          time_since_epoch_sec)
-        look2 = self.calculate_look_angles(gs_lat_deg, gs_lon_deg, 0, 
-                                          time_since_epoch_sec + dt)
-        
-        # Radial velocity (km/s)
-        v_r = (look2['range'] - look1['range']) / dt
-        
-        # Doppler shift
-        doppler_hz = -(v_r * 1000 / C_LIGHT) * frequency_hz
-        
-        return doppler_hz
+    def calculate_doppler_shift(self, frequency_hz, gs_lat_deg, gs_lon_deg, time_since_epoch_sec=0, *args, **kwargs):
+        '''Doppler shift (Hz) using symmetric central difference (dt=0.01s) to eliminate LEO TCA curvature bias.'''
+        gs_alt_km = args[0] if len(args) > 0 else kwargs.get('gs_alt_km', 0.0)
+        dt = 0.01
+        look_m = self.calculate_look_angles(gs_lat_deg, gs_lon_deg, gs_alt_km, time_since_epoch_sec - dt)
+        look_p = self.calculate_look_angles(gs_lat_deg, gs_lon_deg, gs_alt_km, time_since_epoch_sec + dt)
+        v_r = (look_p['range'] - look_m['range']) / (2.0 * dt)
+        doppler_hz = -(v_r * 1000.0 / C_LIGHT) * frequency_hz
+        return float(doppler_hz)
     
     def calculate_visibility_window(self, gs_lat_deg, gs_lon_deg, 
                                    duration_hours=24, min_elevation_deg=5):
@@ -409,130 +421,169 @@ class SatelliteOrbit:
         }
 
 
-def create_satellite_from_type(sat_type, longitude_deg=0):
-    """Factory for LEO/MEO/GEO/HEO orbits with representative parameters."""
-    from .constants import SATELLITE_TYPES, EARTH_RADIUS
-    
-    if sat_type == 'LEO':
+def create_satellite_from_type(sat_type, longitude_deg=0, *args, **kwargs):
+    from .constants import SATELLITE_TYPES, EARTH_SEMI_MAJOR, EARTH_MU, EARTH_ROTATION_RATE
+
+    altitude_km = args[0] if len(args) > 0 else kwargs.get('altitude_km', None)
+    latitude_deg = args[1] if len(args) > 1 else kwargs.get('latitude_deg', 0.0)
+
+    stype = str(sat_type).strip().upper()
+    lon_val = float(longitude_deg) % 360.0
+    lat_val = float(np.clip(float(latitude_deg), -90.0, 90.0))
+    geo_a = (EARTH_MU / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
+
+    def _orient_orbit(inc_deg, target_lat, target_lon):
+        if abs(target_lat) < 1e-6:
+            return inc_deg, 0.0, target_lon % 360.0
+        inc_eff = max(float(inc_deg), abs(target_lat))
+        sin_inc = np.sin(np.radians(inc_eff))
+        u0_rad = np.arcsin(np.clip(np.sin(np.radians(target_lat)) / max(sin_inc, 1e-12), -1.0, 1.0))
+        u0_deg = float(np.degrees(u0_rad))
+        lon_off_deg = float(np.degrees(np.arctan2(np.sin(u0_rad) * np.cos(np.radians(inc_eff)), np.cos(u0_rad))))
+        raan_deg = (target_lon - lon_off_deg) % 360.0
+        return inc_eff, u0_deg % 360.0, raan_deg
+
+    if stype == 'LEO':
+        alt = max(float(altitude_km) if altitude_km is not None else 550.0, 160.0)
+        inc, arg_p, raan = _orient_orbit(53.0, lat_val, lon_val)
         params = {
-            'semi_major_axis': EARTH_RADIUS + 550,  # 550 km altitude (Starlink)
+            'semi_major_axis': EARTH_SEMI_MAJOR + alt,
             'eccentricity': 0.0001,
-            'inclination': 53.0,  # Starlink Shell 1
-            'raan': 0.0,
-            'arg_perigee': 0.0,
+            'inclination': inc,
+            'raan': raan,
+            'arg_perigee': arg_p,
             'mean_anomaly': 0.0,
-            # LEO drag parameters (typical small satellite)
-            'drag_area_m2': 10.0,  # ~3.3m x 3m flat panel
+            'drag_area_m2': 10.0,
             'drag_coeff': 2.2,
-            'mass_kg': 260.0,  # Starlink v1 mass
+            'mass_kg': 260.0,
         }
-    elif sat_type == 'MEO':
+    elif stype == 'MEO':
+        alt = max(float(altitude_km) if altitude_km is not None else 20200.0, 1000.0)
+        inc, arg_p, raan = _orient_orbit(55.0, lat_val, lon_val)
         params = {
-            'semi_major_axis': EARTH_RADIUS + 20200,  # GPS altitude
+            'semi_major_axis': EARTH_SEMI_MAJOR + alt,
             'eccentricity': 0.01,
-            'inclination': 55.0,  # GPS Block IIIA
-            'raan': 0.0,
-            'arg_perigee': 0.0,
-            'mean_anomaly': 0.0
+            'inclination': inc,
+            'raan': raan,
+            'arg_perigee': arg_p,
+            'mean_anomaly': 0.0,
         }
-    elif sat_type == 'GEO':
+    elif stype == 'GEO':
+        if altitude_km is None or abs(float(altitude_km) - 35786.0) < 0.5:
+            a = geo_a
+        else:
+            a = EARTH_SEMI_MAJOR + max(float(altitude_km), 500.0)
+        if abs(lat_val) < 1e-6:
+            inc, arg_p, raan = 0.0, 0.0, lon_val
+        else:
+            inc = abs(lat_val)
+            arg_p = 90.0 if lat_val > 0.0 else 270.0
+            raan = (lon_val - arg_p) % 360.0
         params = {
-            'semi_major_axis': EARTH_RADIUS + 35786,
+            'semi_major_axis': a,
             'eccentricity': 0.0,
-            'inclination': 0.0,
-            'raan': longitude_deg,  # Use RAAN to set longitude
-            'arg_perigee': 0.0,
-            'mean_anomaly': 0.0
+            'inclination': inc,
+            'raan': raan,
+            'arg_perigee': arg_p,
+            'mean_anomaly': 0.0,
         }
-    elif sat_type == 'HEO':
-        # Molniya orbit: perigee ~500 km, apogee ~39873 km
-        # a = (r_p + r_a) / 2 = (6371+500 + 6371+39873) / 2 ≈ 26557.5 km
-        # e = (r_a - r_p) / (r_a + r_p) ≈ 0.74
-        # Source: Sidi, M.J., "Spacecraft Dynamics and Control", Cambridge (1997)
+    elif stype == 'HEO':
+        if altitude_km is None or abs(float(altitude_km) - 20000.0) < 1.0:
+            a = 26557.5
+            ecc = 0.74
+        else:
+            a = EARTH_SEMI_MAJOR + max(float(altitude_km), 500.0)
+            # Cap eccentricity so perigee never dives below 500 km altitude
+            min_rp = EARTH_SEMI_MAJOR + 500.0
+            max_e = max(0.0, 1.0 - min_rp / a)
+            ecc = min(0.74, max_e)
+        inc, arg_p, raan = _orient_orbit(63.4, lat_val, lon_val)
+        if abs(lat_val) < 1e-6:
+            arg_p = 270.0
         params = {
-            'semi_major_axis': 26557.5,  # Corrected Molniya semi-major axis
-            'eccentricity': 0.74,  # Highly eccentric
-            'inclination': 63.4,  # Critical inclination (zero apsidal rotation from J2)
-            'raan': 0.0,
-            'arg_perigee': 270.0,  # Apogee over northern hemisphere
-            'mean_anomaly': 0.0
+            'semi_major_axis': a,
+            'eccentricity': ecc,
+            'inclination': inc,
+            'raan': raan,
+            'arg_perigee': arg_p,
+            'mean_anomaly': 0.0,
         }
     else:
+        a = geo_a if altitude_km is None else (EARTH_SEMI_MAJOR + max(float(altitude_km), 500.0))
+        inc, arg_p, raan = _orient_orbit(0.0, lat_val, lon_val)
         params = {
-            'semi_major_axis': EARTH_RADIUS + 35786,
+            'semi_major_axis': a,
             'eccentricity': 0.0,
-            'inclination': 0.0,
-            'raan': 0.0,
-            'arg_perigee': 0.0,
-            'mean_anomaly': 0.0
+            'inclination': inc,
+            'raan': raan,
+            'arg_perigee': arg_p,
+            'mean_anomaly': 0.0,
         }
-    
+
     return SatelliteOrbit(params)
 
 
 # --- TLE parser (NORAD / CelesTrak) ----------------------------------------
 
 def parse_tle(tle_text):
-    """Parse a 2- or 3-line TLE set and return a SatelliteOrbit + metadata dict."""
+    '''Parse a 2- or 3-line TLE set and return a SatelliteOrbit (with exact GMST at epoch) + metadata dict.'''
     lines = [l.strip() for l in tle_text.strip().splitlines() if l.strip()]
 
-    # Determine format: 2-line or 3-line
-    if len(lines) >= 3 and lines[0][0] != '1':
+    if len(lines) >= 3 and lines[1].startswith('1 ') and lines[2].startswith('2 '):
+        name = lines[0].strip()
+        if name.startswith('0 '):
+            name = name[2:].strip()
+        line1 = lines[1]
+        line2 = lines[2]
+    elif len(lines) >= 3 and lines[0][0] != '1':
         name = lines[0].strip()
         line1 = lines[1]
         line2 = lines[2]
     elif len(lines) >= 2:
         line1 = lines[0]
         line2 = lines[1]
-        # Try to extract name from catalog number
         name = f"SAT-{line1[2:7].strip()}"
     else:
-        raise ValueError("TLE data must contain at least 2 lines (Line 1 and Line 2)")
+        raise ValueError('TLE data must contain at least 2 lines (Line 1 and Line 2)')
 
-    # Validate line identifiers
     if line1[0] != '1':
         raise ValueError(f"Line 1 must start with '1', got '{line1[0]}'")
     if line2[0] != '2':
         raise ValueError(f"Line 2 must start with '2', got '{line2[0]}'")
 
-    # ── Parse Line 1 ──
     catalog_number = line1[2:7].strip()
-
-    # Epoch: columns 18-32 (year + fractional day)
+    catalog_number_2 = line2[2:7].strip()
+    if catalog_number and catalog_number_2 and catalog_number != catalog_number_2:
+        raise ValueError(
+            f"TLE catalog number mismatch: Line 1 has '{catalog_number}', Line 2 has '{catalog_number_2}'"
+        )
     epoch_year_2d = int(line1[18:20])
     epoch_day = float(line1[20:32])
-    # Convert 2-digit year: 57-99 → 1957-1999, 00-56 → 2000-2056
     epoch_year = epoch_year_2d + (1900 if epoch_year_2d >= 57 else 2000)
 
-    # B* drag term: columns 53-61 (mantissa + exponent notation)
     bstar_str = line1[53:61].strip()
     try:
-        # Format: ±NNNNN±N  →  ±0.NNNNN × 10^±N
-        mantissa = float(bstar_str[:-2]) * 1e-5
+        mantissa = float(bstar_str[:-2]) * 1e-05
         exponent = int(bstar_str[-2:])
         bstar = mantissa * (10.0 ** exponent)
     except (ValueError, IndexError):
         bstar = 0.0
 
-    # ── Parse Line 2 ──
     inclination_deg = float(line2[8:16].strip())
     raan_deg = float(line2[17:25].strip())
-
-    # Eccentricity: columns 26-33 (implied leading "0.")
-    ecc_str = line2[26:33].strip()
-    eccentricity = float(f"0.{ecc_str}")
-
+    ecc_raw = line2[26:33]
+    ecc_digits = ecc_raw.replace(' ', '0').strip()
+    eccentricity = float(f"0.{ecc_digits}") if ecc_digits else 0.0
+    eccentricity = min(max(eccentricity, 0.0), 1.0 - 1e-12)
     arg_perigee_deg = float(line2[34:42].strip())
     mean_anomaly_deg = float(line2[43:51].strip())
     mean_motion_revday = float(line2[52:63].strip())
+    if mean_motion_revday <= 0.0:
+        raise ValueError(f"Mean motion must be positive, got {mean_motion_revday}")
 
-    # ── Convert mean motion to semi-major axis ──
-    # n (rad/s) = mean_motion * 2π / 86400
-    # a = (μ / n²)^(1/3)     [Kepler's 3rd law]
-    n_rad_s = mean_motion_revday * 2.0 * np.pi / 86400.0
+    n_rad_s = (mean_motion_revday * 2.0 * np.pi) / 86400.0
     semi_major_axis_km = (EARTH_MU / (n_rad_s ** 2)) ** (1.0 / 3.0)
 
-    # Build orbital params dict
     orbital_params = {
         'semi_major_axis': semi_major_axis_km,
         'eccentricity': eccentricity,
@@ -542,14 +593,32 @@ def parse_tle(tle_text):
         'mean_anomaly': mean_anomaly_deg,
     }
 
-    # For LEO satellites (altitude < 2000 km), enable drag
-    altitude_km = semi_major_axis_km - EARTH_RADIUS
+    altitude_km = semi_major_axis_km - EARTH_SEMI_MAJOR
     if altitude_km < 2000:
         orbital_params['drag_coeff'] = 2.2
         orbital_params['drag_area_m2'] = 10.0
         orbital_params['mass_kg'] = 500.0
 
+    # Compute exact IAU-1982 GMST at TLE epoch (Vallado eq. 3-47)
+    y = epoch_year - 1
+    A = y // 100
+    B = 2 - A + A // 4
+    jd_jan0 = int(365.25 * (y + 4716)) + int(30.6001 * 14) + B - 1524.5
+    jd = jd_jan0 + epoch_day
+    T_ut1 = (jd - 2451545.0) / 36525.0
+    gmst_deg = (
+        280.46061837
+        + 360.98564736629 * (jd - 2451545.0)
+        + 0.000387933 * (T_ut1 ** 2)
+        - (T_ut1 ** 3) / 38710000.0
+    ) % 360.0
+    gmst0_rad = float(np.radians(gmst_deg))
+
     orbit = SatelliteOrbit(orbital_params)
+    orbit.gmst0_rad = gmst0_rad
+    orbit._eci_to_ecef = (
+        lambda pos_eci, t, _g0=gmst0_rad: SatelliteOrbit._eci_to_ecef(pos_eci, t, _g0)
+    )
 
     return {
         'name': name,

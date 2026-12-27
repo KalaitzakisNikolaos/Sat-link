@@ -2114,11 +2114,10 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
         return None
     
     def _sync_from_selection(self):
-        """Sync hidden param widgets from selected BS/Sat objects"""
         bs1 = self._get_selected_bs(self.bs1_combo)
         sat = self._get_selected_satellite_config()
         bs2 = self._get_selected_bs(self.bs2_combo)
-        
+
         if bs1:
             self.gs_lat_spin.setValue(bs1.latitude)
             self.gs_lon_spin.setValue(bs1.longitude)
@@ -2128,12 +2127,12 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
             self.antenna_eff_spin.setValue(bs1.antenna_efficiency)
             self.feed_loss_spin.setValue(bs1.feed_loss_db)
             self.pointing_loss_tx_spin.setValue(bs1.pointing_loss_tx_db)
-        
+
         if bs2:
             self.gs_diameter_spin.setValue(bs2.rx_antenna_diameter_m)
             self.lna_temp_spin.setValue(bs2.lna_temp_k)
             self.pointing_loss_rx_spin.setValue(bs2.pointing_loss_rx_db)
-        
+
         if sat:
             self.sat_type_combo.setCurrentText(sat.sat_type)
             self.altitude_spin.setValue(sat.altitude_km)
@@ -2145,24 +2144,30 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
             self.tx_gain_spin.setValue(sat.tx_gain_dbi)
             self.hpa_type_combo.setCurrentText(sat.hpa_type)
             self.ibo_spin.setValue(sat.input_backoff_db)
-            
-            # Sync band / frequency / bandwidth from satellite
-            ul_freq = getattr(sat, 'uplink_freq_ghz', None)
-            dl_freq = getattr(sat, 'downlink_freq_ghz', None)
-            bw_mhz = getattr(sat, 'bandwidth_mhz', None)
+
+            ul_freq = getattr(sat, "uplink_freq_ghz", None)
+            dl_freq = getattr(sat, "downlink_freq_ghz", None)
+            bw_mhz = getattr(sat, "bandwidth_mhz", None)
             if ul_freq is not None:
                 self.uplink_freq_spin.setValue(ul_freq)
             if dl_freq is not None:
                 self.frequency_spin.setValue(dl_freq)
             if bw_mhz is not None:
                 self.bandwidth_spin.setValue(bw_mhz)
-            
-            # Sync transponder model
+
             self._sync_transponder_from_satellite(sat)
-            
-            # Create SatelliteOrbit object for tracking
-            if sat.sat_type in SATELLITE_TYPES:
-                self.satellite = create_satellite_from_type(sat.sat_type)
+            if getattr(sat, "_tle_orbit", None) is not None:
+                self.satellite = sat._tle_orbit
+            elif sat.sat_type in SATELLITE_TYPES:
+                self.satellite = create_satellite_from_type(
+                    sat.sat_type, sat.longitude, sat.altitude_km, sat.latitude
+                )
+                self.satellite._ui_orbit_key = (
+                    sat.sat_type,
+                    round(float(sat.longitude), 6),
+                    round(float(sat.altitude_km), 4),
+                    round(float(sat.latitude), 6),
+                )
     
     def _sync_transponder_from_satellite(self, sat):
         """Update the transponder model from a SatelliteConfig object"""
@@ -2516,336 +2521,281 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
     # ==================== MAIN CALCULATION ====================
     
     def calculate_complete_link(self):
-        """
-        Perform complete link budget calculation (uplink + downlink + total)
-        
-        ═══════════════════════════════════════════════════════════════════════════════════
-        EXECUTION ORDER OF METHODS IN link_budget.py:
-        ═══════════════════════════════════════════════════════════════════════════════════
-        
-        UPLINK CALCULATION (full_uplink_budget):
-        ─────────────────────────────────────────
-        #1  calculate_gs_eirp()            → Ground Station EIRP (uses calculate_antenna_gain)
-        #2  calculate_fspl()               → Free Space Path Loss
-        #3  calculate_atmospheric_attenuation() → Atmospheric + Rain Attenuation
-        #4  calculate_satellite_noise_temp()    → Satellite Noise Temperature
-        #5  calculate_satellite_gt()       → Satellite G/T (uses calculate_gt_figure)
-        #6  calculate_cn0()                → Uplink C/N₀
-        #7  calculate_cn()                 → Uplink C/N
-        #8  calculate_ebn0()               → Uplink Eb/N₀
-        #9  calculate_link_margin()        → Uplink Margin
-        
-        DOWNLINK CALCULATION (full_downlink_budget):
-        ─────────────────────────────────────────────
-        #10 calculate_satellite_eirp()     → Satellite EIRP (uses calculate_eirp)
-        #11 calculate_fspl()               → Free Space Path Loss
-        #12 calculate_atmospheric_attenuation() → Atmospheric + Rain Attenuation
-        #13 calculate_gs_gt()              → Ground Station G/T (uses calculate_antenna_gain,
-                                              calculate_system_noise_temp, calculate_gt_figure)
-        #14 calculate_cn0()                → Downlink C/N₀
-        #15 calculate_cn()                 → Downlink C/N
-        #16 calculate_ebn0()               → Downlink Eb/N₀
-        #17 calculate_link_margin()        → Downlink Margin
-        
-        TOTAL LINK CALCULATION (calculate_total_link_margin):
-        ─────────────────────────────────────────────────────
-        #18 calculate_total_cn0()          → Combined C/N₀: 1/(C/N₀)_total = 1/(C/N₀)_up + 1/(C/N₀)_down
-        #19 calculate_cn()                 → Total C/N
-        #20 calculate_ebn0()               → Total Eb/N₀
-        #21 calculate_link_margin()        → Total Margin
-        
-        ═══════════════════════════════════════════════════════════════════════════════════
-        """
-        # Ensure the Complete Link tab (index 1) is built so the canvas exists,
-        # even if the user hasn't navigated to it yet (lazy loading).
-        if not hasattr(self, 'complete_results_canvas'):
-            if not hasattr(self, 'viz_tabs'):
-                return  # UI not fully initialized yet (spinbox signals during setup)
+        if not hasattr(self, "complete_results_canvas"):
+            if not hasattr(self, "viz_tabs"):
+                return None
             self._ensure_tab_built(1)
-        
-        # Get user inputs
+
+        sat_type = self.sat_type_combo.currentText()
         sat_lat = self.sat_lat_spin.value()
         sat_lon = self.sat_lon_spin.value()
         gs_lat = self.gs_lat_spin.value()
         gs_lon = self.gs_lon_spin.value()
+        gs_height = self.gs_height_spin.value() if hasattr(self, "gs_height_spin") else 0.0
         altitude = self.altitude_spin.value()
-        
-        # Calculate geometry from lat/lon (ITU-R S.1257 / P.618-13)
-        Re = 6371  # Earth radius km
-        Rs = Re + altitude
-        
-        # Central Angle γ
-        lat_gs_rad = np.radians(gs_lat)
-        lat_sat_rad = np.radians(sat_lat)
-        delta_lon_rad = np.radians(gs_lon - sat_lon)
-        cos_gamma = (np.cos(lat_gs_rad) * np.cos(lat_sat_rad) * np.cos(delta_lon_rad) + 
-                     np.sin(lat_gs_rad) * np.sin(lat_sat_rad))
-        cos_gamma = np.clip(cos_gamma, -1.0, 1.0)
-        gamma = np.arccos(cos_gamma)  # Central angle in radians
-        central_angle_deg = np.degrees(gamma)
-        
-        # Elevation Angle E
-        if np.sin(gamma) < 1e-10:
-            elevation = 90.0
+
+        # Keep active ground station and satellite orbit synchronized with UI spinboxes
+        bs1 = self._get_selected_bs(self.bs1_combo) if hasattr(self, "bs1_combo") else None
+        if bs1 is not None:
+            if (
+                abs(float(bs1.latitude) - gs_lat) > 1e-6
+                or abs(float(bs1.longitude) - gs_lon) > 1e-6
+                or abs(float(getattr(bs1, "height_km", 0.0)) - gs_height) > 1e-6
+            ):
+                bs1.latitude = gs_lat
+                bs1.longitude = gs_lon
+                bs1.height_km = gs_height
+                self._3d_needs_full_rebuild = True
+
+        sat_cfg = (
+            self._get_selected_satellite_config()
+            if hasattr(self, "_get_selected_satellite_config")
+            else None
+        )
+        tle_orb = getattr(sat_cfg, "_tle_orbit", None) if sat_cfg is not None else None
+        if tle_orb is not None:
+            self.satellite = tle_orb
         else:
-            elevation = np.degrees(np.arctan((np.cos(gamma) - Re/Rs) / np.sin(gamma)))
-        elevation = max(5.0, min(90.0, elevation))  # Clamp to valid range
-        
-        # Slant Range d
-        calculated_slant_range = np.sqrt(Re**2 + Rs**2 - 2 * Re * Rs * np.cos(gamma))
-        
-        # Build complete parameters for end-to-end link
-        # Now using USER INPUTS for all parameters (no more hardcoded values)
+            desired_key = (
+                sat_type,
+                round(float(sat_lon), 6),
+                round(float(altitude), 4),
+                round(float(sat_lat), 6),
+            )
+            if (
+                self.satellite is None
+                or getattr(self.satellite, "_ui_orbit_key", None) != desired_key
+            ):
+                self.satellite = create_satellite_from_type(
+                    sat_type, sat_lon, altitude, sat_lat
+                )
+                self.satellite._ui_orbit_key = desired_key
+                self._3d_needs_full_rebuild = True
+            if sat_cfg is not None:
+                sat_cfg.sat_type = sat_type
+                sat_cfg.longitude = sat_lon
+                sat_cfg.latitude = sat_lat
+                sat_cfg.altitude_km = altitude
+
+        t = getattr(self, "current_time", 0)
+        look = self.satellite.calculate_look_angles(gs_lat, gs_lon, gs_height, t)
+        calculated_slant_range = float(look["range"])
+        elevation = float(look["elevation"])
+        azimuth = float(look["azimuth"])
+
+        pos_eci = self.satellite.get_satellite_position_eci(t)
+        pos_ecef = self.satellite._eci_to_ecef(pos_eci, t)
+        r_sat = float(np.linalg.norm(pos_ecef))
+        sub_lat = float(np.degrees(np.arcsin(np.clip(pos_ecef[2] / r_sat, -1.0, 1.0))))
+        sub_lon = float(np.degrees(np.arctan2(pos_ecef[1], pos_ecef[0])))
+
+        lat_gs_rad = np.radians(gs_lat)
+        lat_sat_rad = np.radians(sub_lat)
+        delta_lon_rad = np.radians(gs_lon - sub_lon)
+        cos_gamma = (
+            np.cos(lat_gs_rad) * np.cos(lat_sat_rad) * np.cos(delta_lon_rad)
+            + np.sin(lat_gs_rad) * np.sin(lat_sat_rad)
+        )
+        gamma = np.arccos(np.clip(cos_gamma, -1.0, 1.0))
+        central_angle_deg = float(np.degrees(gamma))
+
         params = {
-            # Uplink parameters (Ground Station TX → Satellite RX)
-            'gs_tx_power_dbw': self.uplink_tx_power_spin.value(),
-            'gs_antenna_diameter_m': self.uplink_antenna_spin.value(),
-            'gs_antenna_efficiency': self.antenna_eff_spin.value(),
-            'gs_feed_loss_db': self.feed_loss_spin.value(),
-            'gs_pointing_loss_tx_db': self.pointing_loss_tx_spin.value(),
-            'gs_pointing_loss_rx_db': self.pointing_loss_rx_spin.value(),
-            'uplink_frequency_ghz': self.uplink_freq_spin.value(),
-            'uplink_rain_rate': self.uplink_rain_spin.value(),
-            'sat_rx_gain_dbi': self.sat_rx_gain_spin.value(),
-            'sat_noise_figure_db': self.sat_nf_spin.value(),
-            'sat_antenna_temp_k': 290,
-            'input_backoff_db': self.ibo_spin.value(),
-            'output_backoff_db': self.obo_spin.value(),
-            'polarization_loss_db': self.pol_loss_spin.value(),
-            
-            # Downlink parameters (Satellite TX → Ground Station RX)
-            'sat_power_dbw': self.tx_power_spin.value(),
-            'sat_antenna_gain_dbi': self.tx_gain_spin.value(),
-            'downlink_frequency_ghz': self.frequency_spin.value(),
-            'downlink_rain_rate': self.rain_spin.value(),
-            'gs_lna_temp_k': self.lna_temp_spin.value(),
-            'gs_antenna_temp_k': 30,
-            'gs_line_loss_db': self.feed_loss_spin.value(),
-            
-            # Geometry parameters (for Math Details and calculations)
-            'lat_gs': gs_lat,
-            'lon_gs': gs_lon,
-            'lat_sat': sat_lat,  # Satellite latitude (0 for GEO, varies for LEO/MEO/HEO)
-            'lon_sat': sat_lon,  # Satellite longitude
-            'altitude_km': altitude,
-            
-            # Link mode
-            'link_mode': self.link_mode_combo.currentText(),
-            
-            # Common parameters - elevation calculated from geometry, slant range calculated
-            'distance_km': calculated_slant_range,
-            'elevation_deg': elevation,  # Calculated from geometry
-            'central_angle_deg': central_angle_deg,  # Central angle
-            'bandwidth_hz': self.bandwidth_spin.value() * 1e6,
-            'data_rate_bps': self.bandwidth_spin.value() * 1e6 * 0.9,
-            'coding_rate': CODING_SCHEMES[self.coding_combo.currentText()]['rate'],
-            'ebn0_required_db': 8.0,
-            'num_carriers': 1,
-            
-            # C/IM for total link calculation
-            'c_im_db': self.cim_spin.value(),
-            
-            # Atmospheric parameters (ITU-R)
-            'gs_height_km': self.gs_height_spin.value(),           # Station height above sea level (km)
-            'water_vapor_density': self.water_vapor_spin.value(),  # g/m³
-            'cloud_liquid_water': self.cloud_lwc_spin.value(),     # kg/m²
-            'rain_height_km': self.rain_height_spin.value(),       # km
-            'polarization_tilt_deg': self.pol_tilt_spin.value(),   # degrees
+            "gs_tx_power_dbw": self.uplink_tx_power_spin.value(),
+            "gs_antenna_diameter_m": self.uplink_antenna_spin.value(),
+            "gs_antenna_efficiency": self.antenna_eff_spin.value(),
+            "gs_feed_loss_db": self.feed_loss_spin.value(),
+            "gs_pointing_loss_tx_db": self.pointing_loss_tx_spin.value(),
+            "gs_pointing_loss_rx_db": self.pointing_loss_rx_spin.value(),
+            "uplink_frequency_ghz": self.uplink_freq_spin.value(),
+            "uplink_rain_rate": self.uplink_rain_spin.value(),
+            "sat_rx_gain_dbi": self.sat_rx_gain_spin.value(),
+            "sat_noise_figure_db": self.sat_nf_spin.value(),
+            "sat_antenna_temp_k": 290,
+            "input_backoff_db": self.ibo_spin.value(),
+            "output_backoff_db": self.obo_spin.value(),
+            "polarization_loss_db": self.pol_loss_spin.value(),
+            "sat_power_dbw": self.tx_power_spin.value(),
+            "sat_antenna_gain_dbi": self.tx_gain_spin.value(),
+            "downlink_frequency_ghz": self.frequency_spin.value(),
+            "downlink_rain_rate": self.rain_spin.value(),
+            "gs_lna_temp_k": self.lna_temp_spin.value(),
+            "gs_antenna_temp_k": 30,
+            "gs_line_loss_db": self.feed_loss_spin.value(),
+            "lat_gs": gs_lat,
+            "lon_gs": gs_lon,
+            "lat_sat": sub_lat,
+            "lon_sat": sub_lon,
+            "altitude_km": altitude,
+            "link_mode": self.link_mode_combo.currentText(),
+            "distance_km": calculated_slant_range,
+            "elevation_deg": elevation,
+            "azimuth_deg": azimuth,
+            "central_angle_deg": central_angle_deg,
+            "bandwidth_hz": self.bandwidth_spin.value() * 1000000.0,
+            "data_rate_bps": self.bandwidth_spin.value() * 1000000.0 * 0.9,
+            "coding_rate": CODING_SCHEMES[self.coding_combo.currentText()]["rate"],
+            "ebn0_required_db": 8.0,
+            "num_carriers": 1,
+            "c_im_db": self.cim_spin.value(),
+            "gs_height_km": gs_height,
+            "water_vapor_density": self.water_vapor_spin.value(),
+            "cloud_liquid_water": self.cloud_lwc_spin.value(),
+            "rain_height_km": self.rain_height_spin.value(),
+            "polarization_tilt_deg": self.pol_tilt_spin.value(),
         }
-        
-        # ===== APPLY MODULATION & CODING EFFECTS =====
+
         modulation = self.modulation_combo.currentText()
         coding = self.coding_combo.currentText()
-        
-        # Get modulation parameters
-        mod_params = MODULATION_SCHEMES.get(modulation, MODULATION_SCHEMES['QPSK'])
-        spectral_efficiency = mod_params['efficiency']  # bits/symbol
-        required_ebn0_uncoded = mod_params['required_ebn0_db']  # For BER=10^-6
-        
-        # Get coding parameters
-        coding_params = CODING_SCHEMES.get(coding, CODING_SCHEMES['LDPC (R=3/4)'])
-        coding_rate = coding_params['rate']
-        coding_gain = coding_params['gain']
-        
-        # Calculate effective data rate based on modulation and coding
-        # Data Rate = Symbol Rate * Spectral Efficiency * Coding Rate
-        # Symbol Rate = Bandwidth / (1 + roll-off), assuming roll-off = 0.2
+
+        mod_params = MODULATION_SCHEMES.get(modulation, MODULATION_SCHEMES["QPSK"])
+        spectral_efficiency = mod_params["efficiency"]
+        required_ebn0_uncoded = mod_params["required_ebn0_db"]
+
+        coding_params = CODING_SCHEMES.get(coding, CODING_SCHEMES["LDPC (R=3/4)"])
+        coding_rate = coding_params["rate"]
+        coding_gain = coding_params["gain"]
+
         roll_off = 0.2
-        symbol_rate = params['bandwidth_hz'] / (1 + roll_off)
+        symbol_rate = params["bandwidth_hz"] / (1 + roll_off)
         effective_data_rate = symbol_rate * spectral_efficiency * coding_rate
-        
-        # Calculate required Eb/N0 with coding gain applied
+
         required_ebn0_coded = required_ebn0_uncoded - coding_gain
-        
-        # Update params with modulation-aware values
-        params['modulation'] = modulation
-        params['coding'] = coding
-        params['spectral_efficiency'] = spectral_efficiency
-        params['coding_rate'] = coding_rate
-        params['coding_gain_db'] = coding_gain
-        params['data_rate_bps'] = effective_data_rate
-        params['ebn0_required_db'] = required_ebn0_coded
-        params['symbol_rate_sps'] = symbol_rate
-        
-        # For downlink, use the GS RX antenna diameter
-        params['gs_antenna_diameter_m_rx'] = self.gs_diameter_spin.value()
-        
-        # ===== UPDATE TRANSPONDER MODEL =====
-        # Sync transponder frequency plan with uplink/downlink frequencies
+
+        params["modulation"] = modulation
+        params["coding"] = coding
+        params["spectral_efficiency"] = spectral_efficiency
+        params["coding_rate"] = coding_rate
+        params["coding_gain_db"] = coding_gain
+        params["data_rate_bps"] = effective_data_rate
+        params["ebn0_required_db"] = required_ebn0_coded
+        params["symbol_rate_sps"] = symbol_rate
+
+        params["gs_antenna_diameter_m_rx"] = self.gs_diameter_spin.value()
+
         self.transponder.set_frequency_plan(
-            params['uplink_frequency_ghz'], 
-            params['downlink_frequency_ghz'])
-        self.transponder.bandwidth_mhz = params['bandwidth_hz'] / 1e6
+            params["uplink_frequency_ghz"],
+            params["downlink_frequency_ghz"],
+        )
+        self.transponder.bandwidth_mhz = params["bandwidth_hz"] / 1000000.0
         self.transponder.hpa_type = self.hpa_type_combo.currentText()
-        self.transponder.input_backoff_db = params.get('input_backoff_db', 1.0)
-        # OBO auto-calculated from IBO via HPA model
-        auto_obo = self.transponder.calculate_obo_from_ibo(params.get('input_backoff_db', 1.0))
+        self.transponder.input_backoff_db = params.get("input_backoff_db", 1.0)
+
+        auto_obo = self.transponder.calculate_obo_from_ibo(params.get("input_backoff_db", 1.0))
         self.transponder.output_backoff_db = auto_obo
-        params['output_backoff_db'] = auto_obo  # Feed auto-OBO into link budget
-        # C/IM auto-calculated from IBO
+        params["output_backoff_db"] = auto_obo
+
         auto_cim = self.transponder.calculate_cim_from_ibo(
-            params.get('input_backoff_db', 1.0), params.get('num_carriers', 1))
-        params['c_im_db'] = auto_cim  # Feed auto-C/IM into link budget
-        # HPA characteristics for results display
-        params['hpa_type'] = self.transponder.hpa_type
-        params['am_pm_deg'] = self.transponder.calculate_am_pm(params.get('input_backoff_db', 1.0))
+            params.get("input_backoff_db", 1.0), params.get("num_carriers", 1)
+        )
+        params["c_im_db"] = auto_cim
+
+        params["hpa_type"] = self.transponder.hpa_type
+        params["am_pm_deg"] = self.transponder.calculate_am_pm(params.get("input_backoff_db", 1.0))
         self.transponder.rx_antenna_gain_dbi = self.sat_rx_gain_spin.value()
         self.transponder.tx_antenna_gain_dbi = self.tx_gain_spin.value()
-        
-        # Feed transponder cascade noise figure into satellite NF
+
         cascade_nf = self.transponder.calculate_cascade_noise_figure()
-        params['sat_noise_figure_db'] = cascade_nf
-        
-        # Feed transponder EIRP into satellite EIRP calculation
+        params["sat_noise_figure_db"] = cascade_nf
+
         sat_eirp_from_transponder = self.transponder.calculate_satellite_eirp()
-        params['sat_power_dbw'] = sat_eirp_from_transponder - self.tx_gain_spin.value()
-        
-        # Add transponder summary to params for display
-        params['transponder_summary'] = self.transponder.get_chain_summary()
-        
-        # Show loading animation
+        params["sat_power_dbw"] = sat_eirp_from_transponder - self.tx_gain_spin.value()
+
+        params["transponder_summary"] = self.transponder.get_chain_summary()
+
         self.statusBar().showMessage(" Calculating complete link budget...")
-        self.statusBar().setStyleSheet("""
-            QStatusBar {
-                background-color: #e8f4f8;
-                color: #003f5c;
-                font-weight: 600;
-                padding: 6px;
-            }
-        """)
-        QApplication.processEvents()  # Update UI immediately
-        
-        # ═══════════════════════════════════════════════════════════════════════════════
-        # MAIN CALL: complete_link_budget() calls:
-        #   → full_uplink_budget()        [Methods #1 - #9]
-        #   → full_downlink_budget()      [Methods #10 - #17]
-        #   → calculate_total_link_margin() [Methods #18 - #21]
-        # ═══════════════════════════════════════════════════════════════════════════════
+        self.statusBar().setStyleSheet(
+            "QStatusBar { background-color: #e8f4f8; color: #003f5c; font-weight: 600; padding: 6px; }"
+        )
+        QApplication.processEvents()
+
         results = self.link_budget.complete_link_budget(params)
-        
-        # ===== DOPPLER EFFECT CALCULATIONS =====
-        # Compute Doppler shift, radial velocity, and satellite velocity
-        # using the orbital mechanics model — these affect received frequencies
+
         try:
-            if self.satellite is None:
-                sat_type = self.sat_type_combo.currentText()
-                self.satellite = create_satellite_from_type(sat_type)
+            ul_freq_hz = params["uplink_frequency_ghz"] * 1000000000.0
+            dl_freq_hz = params["downlink_frequency_ghz"] * 1000000000.0
 
-            t = self.current_time
-            ul_freq_hz = params['uplink_frequency_ghz'] * 1e9
-            dl_freq_hz = params['downlink_frequency_ghz'] * 1e9
-
-            # Doppler shift (Hz) — positive = approaching
             doppler_ul_hz = self.satellite.calculate_doppler_shift(
-                ul_freq_hz, gs_lat, gs_lon, t)
+                ul_freq_hz, gs_lat, gs_lon, t, gs_height
+            )
             doppler_dl_hz = self.satellite.calculate_doppler_shift(
-                dl_freq_hz, gs_lat, gs_lon, t)
+                dl_freq_hz, gs_lat, gs_lon, t, gs_height
+            )
 
-            # Satellite velocity magnitude (km/s)
             vel_vec = self.satellite.get_satellite_velocity_eci(t)
             sat_velocity_kms = float(np.linalg.norm(vel_vec))
 
-            # Radial velocity via finite-difference range rate
-            look1 = self.satellite.calculate_look_angles(gs_lat, gs_lon, 0, t)
-            look2 = self.satellite.calculate_look_angles(gs_lat, gs_lon, 0, t + 1.0)
-            radial_velocity_kms = (look2['range'] - look1['range']) / 1.0  # km/s
+            look2 = self.satellite.calculate_look_angles(gs_lat, gs_lon, gs_height, t + 1.0)
+            radial_velocity_kms = (look2["range"] - calculated_slant_range) / 1.0
 
-            # Doppler-shifted received frequencies
-            ul_freq_shifted_ghz = (ul_freq_hz + doppler_ul_hz) / 1e9
-            dl_freq_shifted_ghz = (dl_freq_hz + doppler_dl_hz) / 1e9
+            ul_freq_shifted_ghz = (ul_freq_hz + doppler_ul_hz) / 1000000000.0
+            dl_freq_shifted_ghz = (dl_freq_hz + doppler_dl_hz) / 1000000000.0
 
-            # Store in results for display
-            results['doppler'] = {
-                'uplink_doppler_hz': doppler_ul_hz,
-                'downlink_doppler_hz': doppler_dl_hz,
-                'uplink_doppler_khz': doppler_ul_hz / 1e3,
-                'downlink_doppler_khz': doppler_dl_hz / 1e3,
-                'uplink_freq_shifted_ghz': ul_freq_shifted_ghz,
-                'downlink_freq_shifted_ghz': dl_freq_shifted_ghz,
-                'radial_velocity_kms': radial_velocity_kms,
-                'satellite_velocity_kms': sat_velocity_kms,
-                'max_doppler_ul_khz': sat_velocity_kms * 1000 / 3e8 * ul_freq_hz / 1e3,
-                'max_doppler_dl_khz': sat_velocity_kms * 1000 / 3e8 * dl_freq_hz / 1e3,
+            results["doppler"] = {
+                "uplink_doppler_hz": doppler_ul_hz,
+                "downlink_doppler_hz": doppler_dl_hz,
+                "uplink_doppler_khz": doppler_ul_hz / 1000.0,
+                "downlink_doppler_khz": doppler_dl_hz / 1000.0,
+                "uplink_freq_shifted_ghz": ul_freq_shifted_ghz,
+                "downlink_freq_shifted_ghz": dl_freq_shifted_ghz,
+                "radial_velocity_kms": radial_velocity_kms,
+                "satellite_velocity_kms": sat_velocity_kms,
+                "max_doppler_ul_khz": sat_velocity_kms * 1000 / 300000000.0 * ul_freq_hz / 1000.0,
+                "max_doppler_dl_khz": sat_velocity_kms * 1000 / 300000000.0 * dl_freq_hz / 1000.0,
             }
         except Exception:
-            results['doppler'] = {
-                'uplink_doppler_hz': 0, 'downlink_doppler_hz': 0,
-                'uplink_doppler_khz': 0, 'downlink_doppler_khz': 0,
-                'uplink_freq_shifted_ghz': params['uplink_frequency_ghz'],
-                'downlink_freq_shifted_ghz': params['downlink_frequency_ghz'],
-                'radial_velocity_kms': 0, 'satellite_velocity_kms': 0,
-                'max_doppler_ul_khz': 0, 'max_doppler_dl_khz': 0,
+            results["doppler"] = {
+                "uplink_doppler_hz": 0,
+                "downlink_doppler_hz": 0,
+                "uplink_doppler_khz": 0,
+                "downlink_doppler_khz": 0,
+                "uplink_freq_shifted_ghz": params["uplink_frequency_ghz"],
+                "downlink_freq_shifted_ghz": params["downlink_frequency_ghz"],
+                "radial_velocity_kms": 0,
+                "satellite_velocity_kms": 0,
+                "max_doppler_ul_khz": 0,
+                "max_doppler_dl_khz": 0,
             }
 
-        # Store for other visualizations
         self.last_results = results
         self.last_params = params
-        
-        # Add to calculation history
+
         self._add_to_history(results, params)
-        
-        # ── Lazy update: only refresh the ACTIVE tab, mark others dirty ──
+
         self._mark_all_tabs_dirty()
-        active_idx = self.viz_tabs.currentIndex() if hasattr(self, 'viz_tabs') else -1
+        active_idx = self.viz_tabs.currentIndex() if hasattr(self, "viz_tabs") else -1
         if active_idx >= 0 and self._tab_built.get(active_idx):
             self._refresh_tab(active_idx)
             self._tab_dirty[active_idx] = False
-        
-        # Dashboard cards are always visible — always update
+
         self.update_dashboard_cards(results, params)
-        
-        # Clear any opacity effects to ensure canvas is fully visible
-        if hasattr(self, 'complete_results_canvas'):
+        if hasattr(self, "_update_tracking_cards"):
+            self._update_tracking_cards()
+
+        if hasattr(self, "complete_results_canvas"):
             try:
                 self.complete_results_canvas.setGraphicsEffect(None)
             except RuntimeError:
-                pass  # Widget may have been deleted by lazy tab teardown
-        
-        # Hide loading animation
+                pass
+
         self.statusBar().showMessage("Calculation complete")
-        self.statusBar().setStyleSheet("""
-            QStatusBar {
-                background-color: #fafafa;
-                color: #003f5c;
-                border-top: 1px solid #e0e0e0;
-                padding: 4px;
-                font-weight: 500;
-            }
-        """)
-        QTimer.singleShot(2000, lambda: self.statusBar().showMessage("System Ready - All models loaded"))
-        
-        # Update status bar based on link mode
-        link_mode = params.get('link_mode', 'Full Link')
-        if link_mode == 'Uplink Only':
-            margin = results['uplink']['uplink_margin_db']
+        self.statusBar().setStyleSheet(
+            "QStatusBar { background-color: #fafafa; color: #003f5c; border-top: 1px solid #e0e0e0; padding: 4px; font-weight: 500; }"
+        )
+        QTimer.singleShot(
+            2000, lambda: self.statusBar().showMessage("System Ready - All models loaded")
+        )
+
+        link_mode = params.get("link_mode", "Full Link")
+        if link_mode == "Uplink Only":
+            margin = results["uplink"]["uplink_margin_db"]
             status = "UPLINK OK" if margin > 0 else "UPLINK FAIL"
             self.statusBar().showMessage(f"Uplink Margin: {margin:.2f} dB | {status}")
-        elif link_mode == 'Downlink Only':
-            margin = results['downlink']['downlink_margin_db']
+        elif link_mode == "Downlink Only":
+            margin = results["downlink"]["downlink_margin_db"]
             status = "DOWNLINK OK" if margin > 0 else "DOWNLINK FAIL"
             self.statusBar().showMessage(f"Downlink Margin: {margin:.2f} dB | {status}")
-        else:  # Full Link
-            total_margin = results['total_margin_db']
+        else:
+            total_margin = results["total_margin_db"]
             status = "LINK AVAILABLE" if total_margin > 0 else "LINK UNAVAILABLE"
             self.statusBar().showMessage(f"Total Link Margin: {total_margin:.2f} dB | {status}")
     
@@ -3107,34 +3057,42 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
             self.update_3d_view()
     
     def reset_parameters(self):
-        """Reset all parameters to defaults"""
-        # Reset stored configs
         self.base_stations = [
-            BaseStation(name="Athens GS", latitude=37.9755648, longitude=23.7348324),
+            BaseStation(name="Athens GS", latitude=37.9755648, longitude=23.7348324)
         ]
         self.satellite_configs = [
-            SatelliteConfig(name="Hotbird 13E", sat_type="GEO", longitude=13.0,
-                           band="Ku-band", uplink_freq_ghz=14.25, downlink_freq_ghz=11.725, bandwidth_mhz=36.0),
+            SatelliteConfig(
+                name="Hotbird 13E",
+                sat_type="GEO",
+                longitude=13.0,
+                band="Ku-band",
+                uplink_freq_ghz=14.25,
+                downlink_freq_ghz=11.725,
+                bandwidth_mhz=36.0,
+            )
         ]
+        self.current_time = 0
         self._3d_needs_full_rebuild = True
-        
-        # Reset visible combos
-        self.link_mode_combo.setCurrentText('Full Link')
+        self._3d_reframe_camera = True
+
+        self._block_all_signals(True)
+        self.link_mode_combo.setCurrentText("Full Link")
         self.uplink_freq_spin.setValue(14.0)
         self.frequency_spin.setValue(12.0)
         self.bandwidth_spin.setValue(36.0)
         self.uplink_rain_spin.setValue(0)
         self.rain_spin.setValue(0)
-        self.modulation_combo.setCurrentText('QPSK')
-        self.coding_combo.setCurrentText('LDPC (R=3/4)')
+        self.modulation_combo.setCurrentText("QPSK")
+        self.coding_combo.setCurrentText("LDPC (R=3/4)")
         self.pol_loss_spin.setValue(0.2)
         self.water_vapor_spin.setValue(7.5)
         self.cloud_lwc_spin.setValue(0.5)
         self.rain_height_spin.setValue(3.0)
         self.pol_tilt_spin.setValue(45)
-        
-        # Refresh combos and sync hidden widgets
+        self._block_all_signals(False)
+
         self._refresh_combos()
+        self._sync_from_selection()
         self._refresh_hub_lists()
         self.calculate_complete_link()
     
