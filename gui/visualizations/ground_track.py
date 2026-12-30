@@ -280,7 +280,10 @@ def update_orbit_plot(mw):
     ax.set_facecolor('#c8ddf0')
     _draw_map(ax)
 
-    lats, lons = mw.satellite.calculate_ground_track(num_points=500, duration_hours=24)
+    period_min = float(getattr(mw.satellite, 'orbital_period', 1436.0) or 1436.0)
+    orbits_per_day = max(1.0, (24.0 * 60.0) / max(period_min, 10.0))
+    n_pts = int(np.clip(orbits_per_day * 120.0, 500, 2400))
+    lats, lons = mw.satellite.calculate_ground_track(num_points=n_pts, duration_hours=24)
     for i, (sl, sn) in enumerate(_split_antimeridian(lats, lons)):
         ax.plot(
             sn, sl, color='#d32f2f', linewidth=2.0, alpha=0.8, zorder=4,
@@ -296,8 +299,10 @@ def update_orbit_plot(mw):
                 markeredgecolor='white', markeredgewidth=1.5, zorder=5,
                 label='Ground Station' if i == 0 else None
             )
+            lbl_lon = float(np.clip(bs.longitude + 2.0, -176.0, 176.0))
+            lbl_lat = float(np.clip(bs.latitude + 2.0, -86.0, 86.0))
             ax.text(
-                bs.longitude + 2, bs.latitude + 2, bs.name,
+                lbl_lon, lbl_lat, bs.name,
                 color='#0D47A1', fontsize=9, fontweight='bold', zorder=5
             )
     else:

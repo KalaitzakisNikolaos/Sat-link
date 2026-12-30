@@ -100,61 +100,79 @@ def load_parameters(mw):
             params = json.load(f)
 
         if 'base_stations' in params:
-            # New format: load objects
-            mw.base_stations = [BaseStation.from_dict(d) for d in params['base_stations']]
-            mw.satellite_configs = [SatelliteConfig.from_dict(d) for d in params['satellite_configs']]
-            mw._refresh_combos()
-            mw._refresh_hub_lists()
+            # New format: load objects with signals blocked to avoid redundant recalculations
+            mw._block_all_signals(True)
+            try:
+                mw.base_stations = [BaseStation.from_dict(d) for d in params['base_stations']]
+                mw.satellite_configs = [SatelliteConfig.from_dict(d) for d in params['satellite_configs']]
+                mw._refresh_combos()
+                mw._refresh_hub_lists()
 
-            gen = params.get('general', {})
-            mw._rebuild_3d_visibility_panel()
+                gen = params.get('general', {})
+                mw._rebuild_3d_visibility_panel()
 
-            if 'selected_bs1' in params:
-                idx = mw.bs1_combo.findText(params['selected_bs1'])
-                if idx >= 0:
-                    mw.bs1_combo.setCurrentIndex(idx)
-            if 'selected_sat' in params:
-                idx = mw.sat_combo.findText(params['selected_sat'])
-                if idx >= 0:
-                    mw.sat_combo.setCurrentIndex(idx)
-            if 'selected_bs2' in params:
-                idx = mw.bs2_combo.findText(params['selected_bs2'])
-                if idx >= 0:
-                    mw.bs2_combo.setCurrentIndex(idx)
+                if 'selected_bs1' in params:
+                    idx = mw.bs1_combo.findText(params['selected_bs1'])
+                    if idx >= 0:
+                        mw.bs1_combo.setCurrentIndex(idx)
+                if 'selected_sat' in params:
+                    idx = mw.sat_combo.findText(params['selected_sat'])
+                    if idx >= 0:
+                        mw.sat_combo.setCurrentIndex(idx)
+                if 'selected_bs2' in params:
+                    idx = mw.bs2_combo.findText(params['selected_bs2'])
+                    if idx >= 0:
+                        mw.bs2_combo.setCurrentIndex(idx)
 
-            if 'link_mode' in gen:
-                mw.link_mode_combo.setCurrentText(gen['link_mode'])
-            if 'uplink_freq_ghz' in gen:
-                mw.uplink_freq_spin.setValue(gen['uplink_freq_ghz'])
-            if 'downlink_freq_ghz' in gen:
-                mw.frequency_spin.setValue(gen['downlink_freq_ghz'])
-            if 'bandwidth_mhz' in gen:
-                mw.bandwidth_spin.setValue(gen['bandwidth_mhz'])
-            if 'uplink_rain_rate' in gen:
-                mw.uplink_rain_spin.setValue(gen['uplink_rain_rate'])
-            if 'downlink_rain_rate' in gen:
-                mw.rain_spin.setValue(gen['downlink_rain_rate'])
-            if 'modulation' in gen:
-                mw.modulation_combo.setCurrentText(gen['modulation'])
-            if 'coding' in gen:
-                mw.coding_combo.setCurrentText(gen['coding'])
-            if 'pol_loss_db' in gen:
-                mw.pol_loss_spin.setValue(gen['pol_loss_db'])
-            if 'water_vapor' in gen:
-                mw.water_vapor_spin.setValue(gen['water_vapor'])
-            if 'cloud_lwc' in gen:
-                mw.cloud_lwc_spin.setValue(gen['cloud_lwc'])
-            if 'rain_height_km' in gen:
-                mw.rain_height_spin.setValue(gen['rain_height_km'])
-            if 'pol_tilt_deg' in gen:
-                mw.pol_tilt_spin.setValue(gen['pol_tilt_deg'])
+                mw._sync_from_selection()
+
+                if 'link_mode' in gen:
+                    mw.link_mode_combo.setCurrentText(gen['link_mode'])
+                if 'uplink_freq_ghz' in gen:
+                    mw.uplink_freq_spin.setValue(gen['uplink_freq_ghz'])
+                if 'downlink_freq_ghz' in gen:
+                    mw.frequency_spin.setValue(gen['downlink_freq_ghz'])
+                if 'bandwidth_mhz' in gen:
+                    mw.bandwidth_spin.setValue(gen['bandwidth_mhz'])
+                if 'uplink_rain_rate' in gen:
+                    mw.uplink_rain_spin.setValue(gen['uplink_rain_rate'])
+                if 'downlink_rain_rate' in gen:
+                    mw.rain_spin.setValue(gen['downlink_rain_rate'])
+                if 'modulation' in gen:
+                    mw.modulation_combo.setCurrentText(gen['modulation'])
+                if 'coding' in gen:
+                    mw.coding_combo.setCurrentText(gen['coding'])
+                if 'pol_loss_db' in gen:
+                    mw.pol_loss_spin.setValue(gen['pol_loss_db'])
+                if 'water_vapor' in gen:
+                    mw.water_vapor_spin.setValue(gen['water_vapor'])
+                if 'cloud_lwc' in gen:
+                    mw.cloud_lwc_spin.setValue(gen['cloud_lwc'])
+                if 'rain_height_km' in gen:
+                    mw.rain_height_spin.setValue(gen['rain_height_km'])
+                if 'pol_tilt_deg' in gen:
+                    mw.pol_tilt_spin.setValue(gen['pol_tilt_deg'])
+                if 'ibo_db' in gen:
+                    mw.ibo_spin.setValue(gen['ibo_db'])
+                if 'obo_db' in gen:
+                    mw.obo_spin.setValue(gen['obo_db'])
+                if 'hpa_type' in gen:
+                    mw.hpa_type_combo.setCurrentText(str(gen['hpa_type']))
+                if 'c_im_db' in gen:
+                    mw.cim_spin.setValue(gen['c_im_db'])
+            finally:
+                mw._block_all_signals(False)
+            mw._3d_needs_full_rebuild = True
+            mw._3d_reframe_camera = True
         else:
             # Legacy format
             mw._block_all_signals(True)
-
-            _load_legacy_widgets(mw, params)
-
-            mw._block_all_signals(False)
+            try:
+                _load_legacy_widgets(mw, params)
+            finally:
+                mw._block_all_signals(False)
+            mw._3d_needs_full_rebuild = True
+            mw._3d_reframe_camera = True
 
         mw.calculate_complete_link()
         mw.statusBar().showMessage(f" Parameters loaded from: {filepath}")

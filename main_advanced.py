@@ -2411,10 +2411,11 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
                 self._teardown_tab(idx)
         
         # Build (or rebuild) the target tab
+        was_built = bool(self._tab_built.get(index))
         self._ensure_tab_built(index)
         
-        # Push latest data into it
-        if self._tab_dirty.get(index) or True:  # always refresh on switch
+        # Push latest data into it when freshly built or marked dirty
+        if (not was_built) or self._tab_dirty.get(index, True):
             self._refresh_tab(index)
             self._tab_dirty[index] = False
     
@@ -3142,17 +3143,6 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
         except ValueError:
             self.animation_speed = 10
 
-    def _update_play_button_icon(self):
-        """Update the play/pause button icon"""
-        if not hasattr(self, 'btn_play_pause'):
-            return
-        if self.animation_running:
-            self.btn_play_pause.setText("\u23F8")  # ⏸
-            self.btn_play_pause.setToolTip("Pause")
-        else:
-            self.btn_play_pause.setText("\u25B6")  # ▶
-            self.btn_play_pause.setToolTip("Play")
-
     def _update_time_display(self):
         """Update the elapsed time label"""
         if not hasattr(self, 'time_display_label'):
@@ -3333,6 +3323,9 @@ class SatelliteSimulatorGUIAdvanced(QMainWindow):
             self.hpa_type_combo, self.antenna_eff_spin, self.cim_spin,
             self.bs1_combo, self.sat_combo, self.bs2_combo,
         ]
+        for extra in ('water_vapor_spin', 'cloud_lwc_spin', 'rain_height_spin', 'pol_tilt_spin', 'gs_height_spin'):
+            if hasattr(self, extra):
+                widgets.append(getattr(self, extra))
         for w in widgets:
             w.blockSignals(block)
     

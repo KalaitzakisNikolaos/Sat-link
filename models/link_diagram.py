@@ -166,9 +166,9 @@ def draw_combined_summary(ax, results, params):
     bars = ax.bar(x, cn0_vals, width=0.55, color=bar_colors, alpha=0.88,
                   edgecolor='white', linewidth=2)
 
-    for bar, val in zip(bars, cn0_vals):
+    units = ['dB-Hz', 'dB-Hz', 'dB-Hz', 'dB']
+    for bar, val, unit in zip(bars, cn0_vals, units):
         yoff = 0.6 if val >= 0 else -0.6
-        unit = 'dB-Hz' if abs(val) > 30 else 'dB'
         ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + yoff,
                 f'{val:.1f} {unit}', ha='center',
                 va='bottom' if val >= 0 else 'top',
@@ -444,7 +444,10 @@ def draw_link_diagram(fig, results, params, *,
     if mode in ('Uplink Only', 'Full Link'):
         ax.annotate('', xy=(119.4, 145.6), xytext=(47.6, 69.1), arrowprops=_uarr)
 
-        ul_tot = ul['fspl_db'] + ul['atmospheric_atten_db'] + ul['rain_atten_db']
+        ul_tot = ul.get(
+            'total_path_loss_db',
+            ul['fspl_db'] + ul['atmospheric_atten_db'] + ul['rain_atten_db'],
+        )
         ax.text(58, 118,
                 f'UPLINK  {params["uplink_frequency_ghz"]:.2f} GHz\n'
                 f'FSPL   {ul["fspl_db"]:.1f} dB\n'
@@ -474,7 +477,10 @@ def draw_link_diagram(fig, results, params, *,
     if mode in ('Downlink Only', 'Full Link'):
         ax.annotate('', xy=(452.4, 69.1), xytext=(380.6, 145.6), arrowprops=_darr)
 
-        dl_tot = dl['fspl_db'] + dl['atmospheric_atten_db'] + dl['rain_atten_db']
+        dl_tot = dl.get(
+            'total_path_loss_db',
+            dl['fspl_db'] + dl['atmospheric_atten_db'] + dl['rain_atten_db'],
+        )
         ax.text(442, 118,
                 f'DOWNLINK  {params["downlink_frequency_ghz"]:.2f} GHz\n'
                 f'FSPL   {dl["fspl_db"]:.1f} dB\n'

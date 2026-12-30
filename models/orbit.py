@@ -16,17 +16,17 @@ class SatelliteOrbit:
     
     def __init__(self, orbital_params=None):
         """Initialize from *orbital_params* dict (defaults to a GEO satellite)."""
+        geo_a = (EARTH_MU / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
         if orbital_params is None:
-            # Default GEO satellite
-            self.semi_major_axis = EARTH_RADIUS + 35786  # km
+            # Default station-kept GEO satellite
+            self.semi_major_axis = geo_a  # km (exact synchronous radius)
             self.eccentricity = 0.0
             self.inclination = 0.0  # degrees
             self.raan = 0.0  # Right Ascension of Ascending Node (degrees)
             self.arg_perigee = 0.0  # Argument of perigee (degrees)
             self.mean_anomaly = 0.0  # Mean anomaly (degrees)
         else:
-            self.semi_major_axis = orbital_params.get('semi_major_axis', 
-                                                     EARTH_RADIUS + 35786)
+            self.semi_major_axis = orbital_params.get('semi_major_axis', geo_a)
             self.eccentricity = orbital_params.get('eccentricity', 0.0)
             self.inclination = orbital_params.get('inclination', 0.0)
             self.raan = orbital_params.get('raan', 0.0)
@@ -71,7 +71,7 @@ class SatelliteOrbit:
 
         n = np.sqrt(EARTH_MU / (a ** 3))
         p = a * (1.0 - e ** 2)
-        factor = 1.5 * n * EARTH_J2 * ((EARTH_RADIUS / p) ** 2)
+        factor = 1.5 * n * EARTH_J2 * ((EARTH_SEMI_MAJOR / p) ** 2)
 
         self.raan_rate = -factor * np.cos(i)
         self.arg_perigee_rate = factor * (2.0 - 2.5 * (np.sin(i) ** 2))
@@ -80,17 +80,30 @@ class SatelliteOrbit:
         )
     
     def _get_atmospheric_density(self, altitude_km):
-        """Exponential-model density in kg/m³ (US Std Atm 1976).  0 above 1000 km."""
+        """Continuous log-linear US Standard Atmosphere 1976 density in kg/m³ (0 above 1000 km)."""
         if altitude_km > 1000 or altitude_km < 0:
             return 0.0
-        
-        for (alt_min, alt_max), params in ATMOSPHERIC_DENSITY_MODEL.items():
-            if alt_min <= altitude_km < alt_max:
-                rho0 = params['rho0']
-                h0 = params['h0']
-                H = params['H']
-                return rho0 * np.exp(-(altitude_km - h0) / H)
-        
+        _nodes = (
+            (0.0, 1.225),
+            (50.0, 1.027e-3),
+            (100.0, 5.297e-7),
+            (150.0, 2.070e-9),
+            (200.0, 2.789e-10),
+            (300.0, 2.418e-11),
+            (400.0, 3.725e-12),
+            (500.0, 6.967e-13),
+            (600.0, 1.454e-13),
+            (700.0, 3.614e-14),
+            (800.0, 1.170e-14),
+            (900.0, 5.245e-15),
+            (1000.0, 3.019e-15),
+        )
+        for idx in range(len(_nodes) - 1):
+            h1, rho1 = _nodes[idx]
+            h2, rho2 = _nodes[idx + 1]
+            if h1 <= altitude_km <= h2:
+                frac = (altitude_km - h1) / (h2 - h1)
+                return float(np.exp(np.log(rho1) + frac * (np.log(rho2) - np.log(rho1))))
         return 0.0
     
     def _compute_drag_perturbation(self, r_km, v_km_s):
@@ -282,10 +295,19 @@ class SatelliteOrbit:
             # Rotate ECI to ECEF using GMST
             pos_ecef = self._eci_to_ecef(pos_eci, t)
             
-            # Convert ECEF to geodetic (lat, lon)
-            r = np.linalg.norm(pos_ecef)
-            lat = np.degrees(np.arcsin(pos_ecef[2] / r))
-            lon = np.degrees(np.arctan2(pos_ecef[1], pos_ecef[0]))
+            # Convert ECEF to WGS-84 geodetic (lat, lon)
+            p_xy = float(np.hypot(pos_ecef[0], pos_ecef[1]))
+            z = float(pos_ecef[2])
+            if p_xy < 1e-12:
+                lat = 90.0 if z >= 0 else -90.0
+            else:
+                lat_rad = np.arctan2(z, p_xy * (1.0 - EARTH_ECCENTRICITY_SQ))
+                for _ in range(5):
+                    sin_lat = np.sin(lat_rad)
+                    N = EARTH_SEMI_MAJOR / np.sqrt(1.0 - EARTH_ECCENTRICITY_SQ * sin_lat * sin_lat)
+                    lat_rad = np.arctan2(z + EARTH_ECCENTRICITY_SQ * N * sin_lat, p_xy)
+                lat = float(np.degrees(lat_rad))
+            lon = float(np.degrees(np.arctan2(pos_ecef[1], pos_ecef[0])))
             
             # Normalize longitude to [-180, 180]
             while lon > 180:
@@ -332,6 +354,8 @@ class SatelliteOrbit:
             azimuth_deg = 0.0
         else:
             azimuth_deg = float(np.degrees(np.arctan2(e, -s)) % 360.0)
+            if azimuth_deg >= 360.0 - 1e-12:
+                azimuth_deg = 0.0
 
         visible = elevation_deg > 0.0
 
@@ -371,34 +395,36 @@ class SatelliteOrbit:
         return float(doppler_hz)
     
     def calculate_visibility_window(self, gs_lat_deg, gs_lon_deg, 
-                                   duration_hours=24, min_elevation_deg=5):
+                                   duration_hours=24, min_elevation_deg=5,
+                                   gs_alt_km=0.0, time_step=30):
         """Visibility passes as (start_sec, end_sec, max_elev) tuples."""
-        duration_sec = duration_hours * 3600
-        time_step = 60  # 1 minute steps
-        times = np.arange(0, duration_sec, time_step)
+        duration_sec = float(duration_hours) * 3600.0
+        times = np.arange(0.0, duration_sec + 1e-9, float(time_step))
+        if len(times) == 0 or times[-1] < duration_sec:
+            times = np.append(times, duration_sec)
         
         windows = []
         in_window = False
         window_start = None
-        max_elev_in_window = 0
+        max_elev_in_window = -90.0
         
         for t in times:
-            look = self.calculate_look_angles(gs_lat_deg, gs_lon_deg, 0, t)
+            look = self.calculate_look_angles(gs_lat_deg, gs_lon_deg, gs_alt_km, t)
             
-            if look['visible'] and look['elevation'] >= min_elevation_deg:
+            if look['elevation'] >= min_elevation_deg:
                 if not in_window:
                     in_window = True
-                    window_start = t
+                    window_start = float(t)
                     max_elev_in_window = look['elevation']
                 else:
                     max_elev_in_window = max(max_elev_in_window, look['elevation'])
             else:
                 if in_window:
-                    windows.append((window_start, t, max_elev_in_window))
+                    windows.append((window_start, float(t), max_elev_in_window))
                     in_window = False
         
         if in_window:
-            windows.append((window_start, times[-1], max_elev_in_window))
+            windows.append((window_start, float(times[-1]), max_elev_in_window))
         
         return windows
     

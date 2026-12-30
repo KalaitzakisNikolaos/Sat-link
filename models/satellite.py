@@ -260,8 +260,11 @@ class Satellite:
 
     @classmethod
     def from_dict(cls, data):
-        """Deserialize from dictionary."""
-        return cls(**data)
+        """Deserialize from dictionary, ignoring unknown keys for forward compatibility."""
+        import inspect
+        valid = set(inspect.signature(cls.__init__).parameters.keys()) - {'self'}
+        filtered = {k: v for k, v in data.items() if k in valid}
+        return cls(**filtered)
 
     @classmethod
     def from_preset(cls, preset_name):
@@ -271,7 +274,8 @@ class Satellite:
         raise ValueError(f"Unknown preset: {preset_name}")
 
     def __str__(self):
-        return f"{self.name} ({self.sat_type} @ {self.longitude:.1f}°E, {self.altitude_km:.0f} km)"
+        hem = 'E' if self.longitude >= 0 else 'W'
+        return f"{self.name} ({self.sat_type} @ {abs(self.longitude):.1f}°{hem}, {self.altitude_km:.0f} km)"
 
     def __repr__(self):
         return (f"Satellite(name='{self.name}', type={self.sat_type}, "

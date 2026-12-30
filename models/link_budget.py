@@ -209,12 +209,12 @@ class GeometryCalculator:
         """Polarization tilt angle in degrees (P.618-14 Annex 1)."""
         lat_rad = np.radians(lat_gs_deg)
         delta_lon_rad = np.radians(lon_sat_deg - lon_gs_deg)
-        
-        if np.abs(lat_gs_deg) < 0.1:
-            return 0.0  # at equator
-        
-        tau = np.arctan(np.sin(delta_lon_rad) / np.tan(lat_rad))
-        return np.degrees(tau)  # degrees
+
+        if abs(lat_gs_deg) < 1e-12 and abs(np.sin(delta_lon_rad)) < 1e-12:
+            return 0.0
+
+        tau = np.arctan2(np.sin(delta_lon_rad), np.tan(lat_rad))
+        return float(np.degrees(tau))  # degrees
     
     def calculate_azimuth_angle(self, lat_gs_deg, lon_gs_deg, lon_sat_deg, *args, **kwargs):
         from .constants import EARTH_SEMI_MAJOR, EARTH_ECCENTRICITY_SQ, EARTH_ROTATION_RATE
@@ -516,8 +516,8 @@ class GeneralLinkBudget:
         A_scint = self.calculate_scintillation(
             frequency_ghz, elevation_deg, antenna_diameter_m)
         
-        # Total (statistical combination for rain and scintillation per ITU-R P.618)
-        A_total = A_gas + np.sqrt(A_rain**2 + A_scint**2) + A_cloud
+        # Total (statistical combination per ITU-R P.618-13 §2.5)
+        A_total = A_gas + np.sqrt((A_rain + A_cloud) ** 2 + A_scint ** 2)
         
         return {
             'gaseous_db': A_gas,
@@ -531,7 +531,7 @@ class GeneralLinkBudget:
 
     def calculate_antenna_gain(self, diameter_m, frequency_ghz, efficiency=0.6):
         """Antenna gain in dBi (S.580-6).  G = 20·lg(D) + 20·lg(f) + 10·lg(η) + 20.4"""
-        if diameter_m <= 0 or frequency_ghz <= 0:
+        if diameter_m <= 0 or frequency_ghz <= 0 or efficiency <= 0:
             return 0.0
         
         # Aperture efficiency
@@ -585,13 +585,14 @@ class GeneralLinkBudget:
     def calculate_antenna_noise_temperature(self, elevation_deg, 
                                             rain_attenuation_db=0):
         """Antenna noise temperature in Kelvin (sky + ground + rain)."""
-        # Sky temperature model (simplified)
-        if elevation_deg < 10:
-            T_sky = 50 + 280 * (10 - elevation_deg) / 10
-        elif elevation_deg < 90:
-            T_sky = 10 + 40 * (90 - elevation_deg) / 80
+        el = max(float(elevation_deg), 0.0)
+        # Sky/ground temperature model clamped to physical [10 K, 290 K]
+        if el < 10.0:
+            T_sky = 50.0 + (290.0 - 50.0) * (10.0 - el) / 10.0
+        elif el < 90.0:
+            T_sky = 10.0 + 40.0 * (90.0 - el) / 80.0
         else:
-            T_sky = 10  # Cosmic background
+            T_sky = 10.0  # Cosmic background
         
         # Rain contribution
         if rain_attenuation_db > 0:
@@ -722,22 +723,23 @@ class LinkBudget(GeneralLinkBudget):
     def calculate_combined_cn0(self, cn0_uplink_db, cn0_downlink_db, 
                                c_im_db=30, bandwidth_hz=36e6):
         """Combined C/N₀ via reciprocal sum (S.1328)."""
-        # Convert to linear
-        cn0_up_linear = 10**(cn0_uplink_db / 10)
-        cn0_dn_linear = 10**(cn0_downlink_db / 10)
-        
-        # Convert C/IM [dB] to C/IM0 [dB-Hz] by adding bandwidth
-        # C/IM0 = C/IM + 10*log10(B)
-        c_im0_db = c_im_db + 10 * np.log10(bandwidth_hz)
-        c_im0_linear = 10**(c_im0_db / 10)
-        
-        # Reciprocal sum (now all in same units: dB-Hz)
-        cn0_total_linear = 1 / (1/cn0_up_linear + 1/cn0_dn_linear + 1/c_im0_linear)
-        
-        # Convert back to dB
-        cn0_total_db = 10 * np.log10(cn0_total_linear)
-        
-        return cn0_total_db
+        cn0_up_linear = 10.0 ** (cn0_uplink_db / 10.0)
+        cn0_dn_linear = 10.0 ** (cn0_downlink_db / 10.0)
+
+        inv_total = 1.0 / cn0_up_linear + 1.0 / cn0_dn_linear
+
+        # Convert C/IM [dB] to C/IM0 [dB-Hz] = C/IM + 10*log10(B) when finite & B > 0
+        if (
+            c_im_db is not None
+            and np.isfinite(c_im_db)
+            and bandwidth_hz is not None
+            and bandwidth_hz > 0
+        ):
+            c_im0_db = abs(float(c_im_db)) + 10.0 * np.log10(float(bandwidth_hz))
+            inv_total += 1.0 / (10.0 ** (c_im0_db / 10.0))
+
+        cn0_total_linear = 1.0 / inv_total
+        return float(10.0 * np.log10(cn0_total_linear))
     
     def calculate_complete_link(
         self,
@@ -858,7 +860,7 @@ class LinkBudget(GeneralLinkBudget):
                 lat_gs_deg, lon_gs_deg, lon_sat_deg, altitude_km
             ),
             'azimuth_deg': self.geometry.calculate_azimuth_angle(
-                lat_gs_deg, lon_gs_deg, lon_sat_deg
+                lat_gs_deg, lon_gs_deg, lon_sat_deg, altitude_km=altitude_km
             ),
             'polarization_angle_deg': self.geometry.calculate_polarization_angle(
                 lat_gs_deg, lon_gs_deg, lon_sat_deg
@@ -914,10 +916,9 @@ class LinkBudget(GeneralLinkBudget):
         gs_tx_gain = self.calculate_antenna_gain(
             gs_antenna_diameter_m, uplink_frequency_ghz, gs_antenna_efficiency)
         
-        # #2: Ground station EIRP (IBO is subtracted here, consistent with OBO handling)
-        # IBO reduces effective transmitted power, not path loss
+        # #2: Ground station EIRP (transponder IBO is satellite-side backoff, not GS TX reduction)
         gs_eirp = self.calculate_eirp(
-            gs_tx_power_dbw - input_backoff_db, gs_tx_gain, gs_feed_loss_db, gs_pointing_loss_tx_db)
+            gs_tx_power_dbw, gs_tx_gain, gs_feed_loss_db, gs_pointing_loss_tx_db)
         
         # #3: Uplink FSPL
         uplink_fspl = self.calculate_fspl(uplink_frequency_ghz, distance_km)
@@ -1057,8 +1058,16 @@ class LinkBudget(GeneralLinkBudget):
         # #21: Total margin
         total_margin = self.calculate_link_margin(total_ebn0, ebn0_required_db)
         
-        # BER calculation
-        ber = self.calculate_ber_qpsk(total_ebn0)
+        # BER calculation honoring selected modulation and coding gain
+        mod_name = params.get('modulation', 'QPSK')
+        coding_gain_db = float(params.get('coding_gain_db', 0.0))
+        eff_ebn0 = total_ebn0 + coding_gain_db
+        try:
+            from .modulation import ModulationPerformance
+            ber_arr = ModulationPerformance.get_ber_curve(mod_name, np.array([eff_ebn0]))
+            ber = float(ber_arr[0])
+        except Exception:
+            ber = float(self.calculate_ber_qpsk(eff_ebn0))
         
         # Add data_rate_mbps to uplink/downlink for display
         uplink_results['data_rate_mbps'] = data_rate_bps / 1e6
@@ -1286,16 +1295,17 @@ class FadeDynamicsAnalyzer:
         from scipy.stats import norm
         probabilities = norm.cdf(noise)
         
-        # Map probability to rain rate using inverse exponential distribution
-        # Scale so that at 0.01% exceedance → rain_rate_001
-        r_scale = rain_rate_001 / (-np.log(0.0001))  # Scale parameter
-        rain_rates = np.zeros(n_samples)
-        
-        # Only ~2-5% of time has rain
+        # Map probability to rain rate conditioned on rain probability P0 = 1 - rain_threshold
+        # P(R > r) = P0 * exp(-r / r_scale) = 0.0001 at r = rain_rate_001
         rain_threshold = 0.97  # 3% rain probability
+        p0 = 1.0 - rain_threshold
+        r_scale = rain_rate_001 / np.log(p0 / 0.0001) if rain_rate_001 > 0 else 0.0
+        rain_rates = np.zeros(n_samples)
+
         rainy = probabilities > rain_threshold
-        rain_probs = (probabilities[rainy] - rain_threshold) / (1 - rain_threshold)
-        rain_rates[rainy] = -r_scale * np.log(1 - rain_probs * 0.9999 + 1e-10)
+        if np.any(rainy) and r_scale > 0.0:
+            rain_probs = (probabilities[rainy] - rain_threshold) / p0
+            rain_rates[rainy] = -r_scale * np.log(np.maximum(1.0 - rain_probs, 1e-12))
         rain_rates = np.clip(rain_rates, 0, 200)
         
         # Calculate fade attenuation for each sample
@@ -1733,12 +1743,20 @@ class RegulatoryComplianceChecker:
         mask_data = self.eirp_masks.get(mask_type, self.eirp_masks['standard_earth_station'])
         segments = mask_data['segments']
         
-        theta_full = np.linspace(0.5, 180, 1000)
+        theta_start = float(segments[0]['theta_min']) if segments else 0.5
+        theta_end = float(segments[-1]['theta_max']) if segments else 180.0
+        theta_full = np.linspace(theta_start, theta_end, 1000)
         eirp_limit = np.zeros_like(theta_full)
-        
+
+        last_idx = len(segments) - 1
         for i, theta in enumerate(theta_full):
-            for seg in segments:
-                if seg['theta_min'] <= theta < seg['theta_max']:
+            for idx_seg, seg in enumerate(segments):
+                in_seg = (
+                    seg['theta_min'] <= theta <= seg['theta_max']
+                    if idx_seg == last_idx
+                    else seg['theta_min'] <= theta < seg['theta_max']
+                )
+                if in_seg:
                     if seg['B'] > 0:
                         eirp_limit[i] = seg['A'] - seg['B'] * np.log10(max(theta, 0.1))
                     else:
@@ -1762,15 +1780,14 @@ class InterferenceCalculator:
         self.asi_params = ADJACENT_SATELLITE_PARAMS
 
     # -- ITU-R S.465-6 reference antenna pattern -----------------------------
-    def itu_s465_gain(self, theta_deg, antenna_diameter_m, frequency_ghz):
+    def itu_s465_gain(self, theta_deg, antenna_diameter_m, frequency_ghz, efficiency=0.65):
         """Off-axis gain in dBi per ITU-R S.465-6."""
         theta = np.atleast_1d(np.asarray(theta_deg, dtype=float))
         wavelength_m = C_LIGHT / (frequency_ghz * 1e9)
         d_over_lambda = antenna_diameter_m / wavelength_m
 
-        # Peak gain  (η ≈ 0.65)
-        efficiency = 0.65
-        g_max = 10 * np.log10(efficiency * (np.pi * d_over_lambda) ** 2)
+        # Peak gain
+        g_max = 10 * np.log10(max(float(efficiency), 1e-6) * (np.pi * d_over_lambda) ** 2)
 
         # First-sidelobe plateau
         g1 = 2.0 + 15.0 * np.log10(d_over_lambda)
@@ -1815,9 +1832,11 @@ class InterferenceCalculator:
             band = self._detect_band(freq_ghz)
             interferer_eirp_dbw = self.asi_params['interferer_eirp_dbw'].get(band, wanted_eirp)
 
-        # Receive antenna on-axis and off-axis gain
-        g_rx_on = self.itu_s465_gain(0.0, ant_diam, freq_ghz)
-        g_rx_off = self.itu_s465_gain(orbital_spacing_deg, ant_diam, freq_ghz)
+        # Receive antenna on-axis and off-axis gain (with topocentric spacing factor)
+        eff = params.get('gs_antenna_efficiency', 0.65)
+        topo_factor = float(self.asi_params.get('topocentric_correction', 1.1))
+        g_rx_on = self.itu_s465_gain(0.0, ant_diam, freq_ghz, efficiency=eff)
+        g_rx_off = self.itu_s465_gain(orbital_spacing_deg * topo_factor, ant_diam, freq_ghz, efficiency=eff)
 
         # Discrimination: the difference in receive gain
         discrimination = g_rx_on - g_rx_off        # positive, dB

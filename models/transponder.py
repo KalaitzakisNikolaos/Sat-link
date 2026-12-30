@@ -117,31 +117,6 @@ class SatelliteTransponder:
         },
     }
     
-    def __init__(self, preset=None):
-        # Default transponder chain
-        self.stages = []
-        
-        # Frequency plan
-        self.uplink_freq_ghz = 14.0
-        self.downlink_freq_ghz = 12.0
-        self.lo_freq_ghz = 2.0  # LO = f_up - f_down (for Ku-band)
-        
-        # Transponder-level parameters
-        self.bandwidth_mhz = 36.0
-        self.saturated_power_dbw = 10.0  # Saturated TWTA/SSPA output
-        self.input_backoff_db = 1.0
-        self.output_backoff_db = 2.5
-        
-        # Antenna parameters
-        self.rx_antenna_gain_dbi = 32.0
-        self.tx_antenna_gain_dbi = 35.0
-        
-        # Load preset if specified
-        if preset and preset in self.PRESETS:
-            self._load_preset(preset)
-        else:
-            self._build_default_chain()
-    
     def _load_preset(self, preset_name):
         """Load a preset transponder configuration."""
         p = self.PRESETS[preset_name]
@@ -413,6 +388,8 @@ class SatelliteTransponder:
             self._load_preset(preset)
         else:
             self._build_default_chain()
+        # Keep default OBO physically consistent with default IBO and HPA model
+        self.output_backoff_db = self.calculate_obo_from_ibo(self.input_backoff_db)
     
     def calculate_obo_from_ibo(self, ibo_db=None):
         '''Output back-off (dB) from input back-off using consistent Saleh/Rapp saturation peaks.'''
@@ -480,8 +457,10 @@ class SatelliteTransponder:
             # Empirical: C/IM ≈ 2*IBO + 15 dB (typical SSPA)
             base_cim = 2.0 * ibo_db + 15.0
         
-        # Multi-carrier degradation
-        if num_carriers > 1:
+        # Multi-carrier degradation (single carrier has lower spectral-regrowth IM than 2+ carriers)
+        if num_carriers <= 1:
+            base_cim += 6.0
+        else:
             n = num_carriers
             # Number of 3rd-order intermod products falling on a carrier
             intermod_count = n * (n - 1) / 2.0
@@ -543,6 +522,11 @@ class SatelliteTransponder:
         # Higher OBO = lower efficiency
         efficiency_factor = 10 ** (-obo / 10.0)  # Fraction of P_sat being used
         
+        # Gain compression relative to small-signal linear gain:
+        # TWTA Saleh saturates 6.0206 dB below linear extrapolation; SSPA/Linearized 0 dB
+        sat_comp_db = 20.0 * np.log10(2.0) if self.hpa_type == 'TWTA' else 0.0
+        compression_db = max(0.0, sat_comp_db + obo - ibo_db)
+
         return {
             'hpa_type': self.hpa_type,
             'ibo_db': ibo_db,
@@ -551,7 +535,7 @@ class SatelliteTransponder:
             'c_im_db': c_im,
             'output_power_dbw': self.saturated_power_dbw - obo,
             'power_efficiency_pct': efficiency_factor * 100,
-            'compression_db': max(0, ibo_db - obo),
+            'compression_db': compression_db,
         }
     
     def get_transfer_curve(self, input_range_dbw=None):

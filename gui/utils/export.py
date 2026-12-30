@@ -22,7 +22,8 @@ def export_pdf(mw):
 
     try:
         import matplotlib
-        matplotlib.use('Agg')
+        # Keep current Qt5Agg backend intact; Figure.savefig writes directly to PDF/PNG without switching backends
+        pass
         from matplotlib.backends.backend_pdf import PdfPages
         import matplotlib.pyplot as plt
         import matplotlib.patches as mpatches
@@ -269,7 +270,7 @@ def export_pdf(mw):
             plt.close(fig2)
 
         # Restore interactive backend
-        matplotlib.use('Qt5Agg')
+        pass
 
         mw.statusBar().showMessage(f" PDF report exported to: {filepath}")
         QMessageBox.information(mw, "Export Complete",
