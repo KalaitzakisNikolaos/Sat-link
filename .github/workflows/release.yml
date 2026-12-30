@@ -1,0 +1,265 @@
+name: Release Sat-Link
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "figures/**"
+      - "CITATION.cff"
+      - "LICENSE"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 3.1.0); defaults to 3.0.<run_number>"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Compute Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+    steps:
+      - id: calc
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            VER="${INPUT_VERSION#v}"
+          else
+            VER="3.0.${RUN_NUMBER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${VER} (tag: v${VER})"
+
+  build-macos:
+    name: Build macOS (Apple Silicon)
+    needs: version
+    runs-on: macos-15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install --upgrade certifi pyinstaller pyinstaller-hooks-contrib
+
+      - name: Build Sat-Link.app with PyInstaller
+        run: |
+          ADD_DATA_ARGS=()
+          [ -d "assets" ] && ADD_DATA_ARGS+=(--add-data "assets:assets")
+          [ -f "hmu.png" ] && ADD_DATA_ARGS+=(--add-data "hmu.png:.")
+          [ -f "detailed_shapes.csv" ] && ADD_DATA_ARGS+=(--add-data "detailed_shapes.csv:.")
+          [ -f "satellite_icon.ico" ] && ADD_DATA_ARGS+=(--add-data "satellite_icon.ico:.")
+          [ -f "satellite_icon.png" ] && ADD_DATA_ARGS+=(--add-data "satellite_icon.png:.")
+
+          ICON_ARGS=()
+          if [ -f "satellite_icon.png" ]; then
+            ICON_ARGS=(--icon "satellite_icon.png")
+          fi
+
+          python -m PyInstaller \
+            --noconfirm \
+            --windowed \
+            --name "Sat-Link" \
+            --osx-bundle-identifier "org.satlink.Sat-Link" \
+            "${ICON_ARGS[@]}" \
+            "${ADD_DATA_ARGS[@]}" \
+            --collect-all pyvista \
+            --collect-all pyvistaqt \
+            --collect-data pyqtgraph \
+            --collect-data matplotlib \
+            --collect-data seaborn \
+            --collect-data certifi \
+            --exclude-module torch \
+            --exclude-module torchvision \
+            --exclude-module torchaudio \
+            --exclude-module tensorflow \
+            --exclude-module jax \
+            --exclude-module triton \
+            --exclude-module plotly \
+            --exclude-module sympy \
+            --exclude-module skimage \
+            --exclude-module sklearn \
+            --exclude-module numba \
+            --exclude-module llvmlite \
+            --exclude-module tkinter \
+            --exclude-module _tkinter \
+            --exclude-module PyQt5.QtWebEngine \
+            --exclude-module PyQt5.QtWebEngineCore \
+            --exclude-module PyQt5.QtWebEngineWidgets \
+            --exclude-module pyqtgraph.examples \
+            main_advanced.py
+
+      - name: Ad-hoc sign Sat-Link.app and package archives
+        run: |
+          mkdir -p release
+          codesign --force --deep --sign - "dist/Sat-Link.app"
+
+          ZIP_PATH="release/Sat-Link-${VERSION}-macOS-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "dist/Sat-Link.app" "$ZIP_PATH"
+
+          DMG_PATH="release/Sat-Link-${VERSION}-macOS-arm64.dmg"
+          mkdir -p dmg_staging
+          cp -R "dist/Sat-Link.app" dmg_staging/
+          ln -s /Applications dmg_staging/Applications
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "Sat-Link ${VERSION}" \
+              -srcfolder dmg_staging -ov -format UDZO "$DMG_PATH"; then
+              break
+            fi
+            echo "hdiutil attempt ${attempt} failed; retrying..."
+            sleep 5
+          done
+          ls -lh release/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: satlink-macos-arm64
+          path: |
+            release/Sat-Link-*-macOS-arm64.zip
+            release/Sat-Link-*-macOS-arm64.dmg
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install --upgrade certifi pyinstaller pyinstaller-hooks-contrib
+
+      - name: Build Sat-Link.exe with PyInstaller
+        shell: pwsh
+        run: |
+          $argsList = @(
+            "--noconfirm",
+            "--windowed",
+            "--name", "Sat-Link"
+          )
+          if (Test-Path "satellite_icon.ico") { $argsList += @("--icon", "satellite_icon.ico") }
+          if (Test-Path "assets") { $argsList += @("--add-data", "assets;assets") }
+          if (Test-Path "hmu.png") { $argsList += @("--add-data", "hmu.png;.") }
+          if (Test-Path "detailed_shapes.csv") { $argsList += @("--add-data", "detailed_shapes.csv;.") }
+          if (Test-Path "satellite_icon.ico") { $argsList += @("--add-data", "satellite_icon.ico;.") }
+          if (Test-Path "satellite_icon.png") { $argsList += @("--add-data", "satellite_icon.png;.") }
+
+          $argsList += @(
+            "--collect-all", "pyvista",
+            "--collect-all", "pyvistaqt",
+            "--collect-data", "pyqtgraph",
+            "--collect-data", "matplotlib",
+            "--collect-data", "seaborn",
+            "--collect-data", "certifi",
+            "--exclude-module", "torch",
+            "--exclude-module", "torchvision",
+            "--exclude-module", "torchaudio",
+            "--exclude-module", "tensorflow",
+            "--exclude-module", "jax",
+            "--exclude-module", "triton",
+            "--exclude-module", "plotly",
+            "--exclude-module", "sympy",
+            "--exclude-module", "skimage",
+            "--exclude-module", "sklearn",
+            "--exclude-module", "numba",
+            "--exclude-module", "llvmlite",
+            "--exclude-module", "tkinter",
+            "--exclude-module", "_tkinter",
+            "--exclude-module", "PyQt5.QtWebEngine",
+            "--exclude-module", "PyQt5.QtWebEngineCore",
+            "--exclude-module", "PyQt5.QtWebEngineWidgets",
+            "--exclude-module", "pyqtgraph.examples",
+            "main_advanced.py"
+          )
+
+          python -m PyInstaller @argsList
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\Sat-Link\Sat-Link.exe")) {
+            if (Test-Path "Sat-Link.spec") {
+              $spec = Get-Content -Raw "Sat-Link.spec"
+              Set-Content "Sat-Link.spec" ("import sys; sys.setrecursionlimit(sys.getrecursionlimit() * 5)`r`n" + $spec) -Encoding UTF8
+              python -m PyInstaller --noconfirm Sat-Link.spec
+            }
+          }
+          if (-not (Test-Path "dist\Sat-Link\Sat-Link.exe")) {
+            throw "PyInstaller failed to build dist\Sat-Link\Sat-Link.exe"
+          }
+
+          New-Item -ItemType Directory -Force -Path "release" | Out-Null
+          $zipPath = "release\Sat-Link-$($env:VERSION)-Windows-x64.zip"
+          Compress-Archive -Path "dist\Sat-Link\*" -DestinationPath $zipPath -Force
+          Get-ChildItem release
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: satlink-windows-x64
+          path: release/Sat-Link-*-Windows-x64.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [version, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd artifacts
+          sha256sum Sat-Link-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: "Sat-Link ${{ env.TAG }}"
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            artifacts/Sat-Link-*
+            artifacts/SHA256SUMS.txt

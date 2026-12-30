@@ -177,9 +177,9 @@ def _build_html(title, link_mode, params, results, uplink, downlink,
     
     # Uplink
     eq_gtx = render_equation(r"G_{tx} = 20\log_{10}(D) + 20\log_{10}(f) + 10\log_{10}(\eta) + 20.4")
-    eq_eirp = render_equation(r"EIRP = P_{tx} - IBO + G_{tx} - L_{feed} - L_{point}")
+    eq_eirp = render_equation(r"EIRP = P_{tx} + G_{tx} - L_{feed} - L_{point}")
     eq_fspl = render_equation(r"FSPL = 20\log_{10}(d) + 20\log_{10}(f) + 92.45")
-    eq_ltotal = render_equation(r"L_{total} = FSPL + A_{gas} + \sqrt{A_{rain}^2 + A_{scint}^2} + A_{cloud} + L_{pol}")
+    eq_ltotal = render_equation(r"L_{total} = FSPL + A_{gas} + \sqrt{(A_{rain} + A_{cloud})^2 + A_{scint}^2} + L_{pol}")
     eq_gt = render_equation(r"G/T = G_{rx} - 10\log_{10}(T_{sys})")
     eq_cn0 = render_equation(r"C/N_0 = EIRP - L_{total} + G/T + 228.6")
     
@@ -242,7 +242,7 @@ def _build_html(title, link_mode, params, results, uplink, downlink,
                 <div class="equation-box"><img src="{eq_eirp}" class="equation-img"></div>
                 <div class="calculation-row">
                     G_tx = {uplink.get('gs_tx_gain_dbi', 0):.2f} dBi<br>
-                    EIRP = {params.get('gs_tx_power_dbw', 0):.1f} (P_tx) - {params.get('input_backoff_db', 0):.1f} (IBO) + {uplink.get('gs_tx_gain_dbi', 0):.2f} (G_tx) - Losses<br>
+                    EIRP = {params.get('gs_tx_power_dbw', 0):.1f} (P_tx) + {uplink.get('gs_tx_gain_dbi', 0):.2f} (G_tx) - {params.get('gs_feed_loss_db', 0.5):.2f} (L_feed) - {params.get('gs_pointing_loss_tx_db', 0.3):.2f} (L_point)<br>
                     EIRP = <span class="result-highlight">{uplink.get('gs_eirp_dbw', 0):.2f} dBW</span>
                 </div>
             </div>

@@ -92,7 +92,10 @@ class BaseStation:
 
     @classmethod
     def from_dict(cls, data):
-        return cls(**data)
+        import inspect
+        valid = set(inspect.signature(cls.__init__).parameters.keys()) - {'self'}
+        filtered = {k: v for k, v in data.items() if k in valid}
+        return cls(**filtered)
 
     @classmethod
     def from_preset(cls, preset_name):

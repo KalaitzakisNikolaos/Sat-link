@@ -56,25 +56,40 @@ class ModulationPerformance:
     @staticmethod
     def ber_16apsk(ebn0_db, r=2.85):
         """
-        Approximate BER for 16-APSK
-        r is the radius ratio (typical: 2.85 for DVB-S2)
-        More complex, using approximation
+        Approximate BER for 16-APSK (4+12 rings, radius ratio r = R2/R1).
+        Uses normalized minimum Euclidean distance across inner, outer, and inter-ring pairs.
         """
-        ebn0_linear = 10**(ebn0_db / 10)
-        # Simplified approximation (actual calculation is complex)
-        ber = 0.4 * erfc(np.sqrt(0.35 * ebn0_linear))
-        return ber
+        ebn0_linear = 10.0 ** (np.asarray(ebn0_db, dtype=float) / 10.0)
+        r = max(float(r), 1.01)
+        e_avg = (4.0 + 12.0 * (r ** 2)) / 16.0
+        d_inner = np.sqrt(2.0)
+        d_outer = 2.0 * r * np.sin(np.pi / 12.0)
+        d_inter = abs(r - 1.0)
+        d_min = min(d_inner, d_outer, d_inter)
+        # Es/N0 = 4 * Eb/N0; Pe ~ (1/4) * N_nn * erfc(d_min / (2 * sqrt(E_avg)) * sqrt(Es/N0))
+        arg = (d_min / (2.0 * np.sqrt(e_avg))) * np.sqrt(4.0 * ebn0_linear)
+        return 0.4 * erfc(arg)
     
     @staticmethod
     def ber_32apsk(ebn0_db, r1=2.84, r2=5.27):
         """
-        Approximate BER for 32-APSK
-        r1, r2 are radius ratios (typical for DVB-S2)
+        Approximate BER for 32-APSK (4+12+16 rings, radius ratios r1=R2/R1, r2=R3/R1).
+        Uses normalized minimum Euclidean distance across all three rings.
         """
-        ebn0_linear = 10**(ebn0_db / 10)
-        # Simplified approximation
-        ber = 0.45 * erfc(np.sqrt(0.28 * ebn0_linear))
-        return ber
+        ebn0_linear = 10.0 ** (np.asarray(ebn0_db, dtype=float) / 10.0)
+        r1 = max(float(r1), 1.01)
+        r2 = max(float(r2), r1 + 0.01)
+        e_avg = (4.0 + 12.0 * (r1 ** 2) + 16.0 * (r2 ** 2)) / 32.0
+        d_min = min(
+            np.sqrt(2.0),
+            2.0 * r1 * np.sin(np.pi / 12.0),
+            2.0 * r2 * np.sin(np.pi / 16.0),
+            abs(r1 - 1.0),
+            abs(r2 - r1),
+        )
+        # Es/N0 = 5 * Eb/N0
+        arg = (d_min / (2.0 * np.sqrt(e_avg))) * np.sqrt(5.0 * ebn0_linear)
+        return 0.45 * erfc(arg)
     
     @staticmethod
     def ber_64qam(ebn0_db):
@@ -147,76 +162,71 @@ class ModulationPerformance:
         Returns:
             (I, Q) arrays for in-phase and quadrature components
         """
-        np.random.seed(42)  # For reproducibility
+        rng = np.random.default_rng(42)  # Local RNG (does not mutate global np.random state)
         
         if modulation == 'BPSK':
             # BPSK: two points on real axis
-            symbols = np.random.choice([-1.0, 1.0], num_symbols)
+            symbols = rng.choice([-1.0, 1.0], num_symbols)
             I = symbols.astype(float)
             Q = np.zeros(num_symbols, dtype=float)
             
         elif modulation == 'QPSK':
             # QPSK: four points at 45°, 135°, 225°, 315°
-            phase = np.random.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4], 
-                                    num_symbols)
+            phase = rng.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4], 
+                               num_symbols)
             I = np.cos(phase)
             Q = np.sin(phase)
             
         elif modulation == '8PSK':
             # 8PSK: eight points equally spaced
-            phase = np.random.choice(np.linspace(0, 2*np.pi, 9)[:-1], num_symbols)
+            phase = rng.choice(np.linspace(0, 2*np.pi, 9)[:-1], num_symbols)
             I = np.cos(phase)
             Q = np.sin(phase)
             
         elif modulation == '16QAM':
             # 16-QAM: 4x4 grid
             levels = [-3, -1, 1, 3]
-            I = np.random.choice(levels, num_symbols) / np.sqrt(10)
-            Q = np.random.choice(levels, num_symbols) / np.sqrt(10)
+            I = rng.choice(levels, num_symbols) / np.sqrt(10)
+            Q = rng.choice(levels, num_symbols) / np.sqrt(10)
             
         elif modulation == '16APSK':
             # 16-APSK: Two rings (4+12)
-            # Inner ring: 4 symbols
-            # Outer ring: 12 symbols
-            ring = np.random.choice([0, 1], num_symbols, p=[0.25, 0.75])
+            ring = rng.choice([0, 1], num_symbols, p=[0.25, 0.75])
             
             I = np.zeros(num_symbols)
             Q = np.zeros(num_symbols)
             
             for i in range(num_symbols):
                 if ring[i] == 0:
-                    # Inner ring
-                    phase = np.random.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4])
+                    phase = rng.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4])
                     r = 1.0
                 else:
-                    # Outer ring
-                    phase = np.random.choice(np.linspace(0, 2*np.pi, 13)[:-1])
+                    phase = rng.choice(np.linspace(0, 2*np.pi, 13)[:-1])
                     r = 2.85
                 
                 I[i] = r * np.cos(phase)
                 Q[i] = r * np.sin(phase)
             
-            # Normalize
             norm = np.sqrt(np.mean(I**2 + Q**2))
             I /= norm
             Q /= norm
             
         elif modulation == '32APSK':
             # 32-APSK: Three rings (4+12+16)
-            ring = np.random.choice([0, 1, 2], num_symbols, p=[0.125, 0.375, 0.5])
+            ring = rng.choice([0, 1, 2], num_symbols, p=[0.125, 0.375, 0.5])
             
             I = np.zeros(num_symbols)
             Q = np.zeros(num_symbols)
             
             for i in range(num_symbols):
                 if ring[i] == 0:
-                    phase = np.random.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4])
+                    phase = rng.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4])
                     r = 1.0
                 elif ring[i] == 1:
-                    phase = np.random.choice(np.linspace(0, 2*np.pi, 13)[:-1])
+                    phase = rng.choice(np.linspace(0, 2*np.pi, 13)[:-1])
                     r = 2.84
                 else:
-                    phase = np.random.choice(np.linspace(0, 2*np.pi, 17)[:-1])
+                    phase = rng.choice(np.linspace(0, 2*np.pi, 17)[:-1])
                     r = 5.27
                 
                 I[i] = r * np.cos(phase)
@@ -229,20 +239,21 @@ class ModulationPerformance:
         elif modulation == '64QAM':
             # 64-QAM: 8x8 grid
             levels = [-7, -5, -3, -1, 1, 3, 5, 7]
-            I = np.random.choice(levels, num_symbols) / np.sqrt(42)
-            Q = np.random.choice(levels, num_symbols) / np.sqrt(42)
+            I = rng.choice(levels, num_symbols) / np.sqrt(42)
+            Q = rng.choice(levels, num_symbols) / np.sqrt(42)
             
         else:
             # Default to QPSK
-            phase = np.random.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4], 
-                                    num_symbols)
+            phase = rng.choice([np.pi/4, 3*np.pi/4, 5*np.pi/4, 7*np.pi/4], 
+                               num_symbols)
             I = np.cos(phase)
             Q = np.sin(phase)
         
-        # Add noise only if requested (callers typically add their own noise)
+        # Add complex AWGN with total variance E[|n|^2] = noise_power (sigma = sqrt(noise_power / 2) per axis)
         if add_noise:
-            I += np.random.normal(0, noise_power, num_symbols)
-            Q += np.random.normal(0, noise_power, num_symbols)
+            sigma = np.sqrt(max(float(noise_power), 0.0) / 2.0)
+            I += rng.normal(0.0, sigma, num_symbols)
+            Q += rng.normal(0.0, sigma, num_symbols)
         
         return I, Q
 

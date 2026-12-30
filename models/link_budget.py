@@ -29,48 +29,52 @@ class GeometryCalculator:
     """
     
     def __init__(self, orbit_type='GEO'):
-        """Set up geometry for *orbit_type* ('LEO', 'MEO', 'GEO', or 'HEO')."""
+        from .constants import EARTH_SEMI_MAJOR, EARTH_ROTATION_RATE
+
         self.orbit_type = orbit_type
-        self.Re = EARTH_RADIUS  # km
-        self.mu = EARTH_MU      # km^3/s^2 (gravitational parameter)
-        
-        # Get orbit-specific parameters
+        self.Re = EARTH_SEMI_MAJOR
+        self.mu = EARTH_MU
+        geo_a = (EARTH_MU / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
+
         if orbit_type in SATELLITE_TYPES:
             orbit_params = SATELLITE_TYPES[orbit_type]
             self.altitude_km = orbit_params['typical_altitude']
-            self.Rs = orbit_params['orbital_radius_km']
+            if orbit_type == 'GEO':
+                self.Rs = geo_a
+            else:
+                self.Rs = self.Re + self.altitude_km
             self.velocity_km_s = orbit_params['velocity_km_s']
             self.period_minutes = orbit_params['period_minutes']
             self.doppler_max_khz = orbit_params['doppler_shift_max_khz']
             self.handover_required = orbit_params['handover_required']
         else:
-            # Default to GEO
             self.altitude_km = GEO_ORBIT['altitude_km']
-            self.Rs = GEO_ORBIT['orbital_radius_km']
+            self.Rs = geo_a
             self.velocity_km_s = GEO_ORBIT['orbital_velocity_km_s']
             self.period_minutes = GEO_ORBIT['orbital_period_hours'] * 60
             self.doppler_max_khz = 0
             self.handover_required = False
     
     def set_orbit_type(self, orbit_type, altitude_km=None):
-        """Switch orbit type, optionally overriding altitude."""
+        from .constants import EARTH_ROTATION_RATE
+
         self.orbit_type = orbit_type
-        
+        geo_a = (self.mu / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
+
         if orbit_type in SATELLITE_TYPES:
             orbit_params = SATELLITE_TYPES[orbit_type]
             if altitude_km is not None:
                 self.altitude_km = altitude_km
-                self.Rs = self.Re + altitude_km
+                if orbit_type == 'GEO' and abs(float(altitude_km) - 35786.0) < 0.5:
+                    self.Rs = geo_a
+                else:
+                    self.Rs = self.Re + altitude_km
             else:
                 self.altitude_km = orbit_params['typical_altitude']
-                self.Rs = orbit_params['orbital_radius_km']
-            
-            # Calculate velocity from orbital mechanics: v = sqrt(mu/r)
+                self.Rs = geo_a if orbit_type == 'GEO' else (self.Re + self.altitude_km)
+
             self.velocity_km_s = np.sqrt(self.mu / self.Rs)
-            
-            # Calculate period from Kepler's 3rd law: T = 2*pi*sqrt(r^3/mu)
-            self.period_minutes = 2 * np.pi * np.sqrt(self.Rs**3 / self.mu) / 60
-            
+            self.period_minutes = 2 * np.pi * np.sqrt(self.Rs ** 3 / self.mu) / 60
             self.doppler_max_khz = orbit_params['doppler_shift_max_khz']
             self.handover_required = orbit_params['handover_required']
     
@@ -93,23 +97,18 @@ class GeometryCalculator:
         T_seconds = 2 * np.pi * np.sqrt(r**3 / self.mu)
         return T_seconds / 60  # minutes
     
-    def calculate_doppler_shift(self, frequency_ghz, elevation_deg, 
-                                radial_velocity_km_s=None):
-        """Doppler shift in kHz.  Δf = f·(v_r/c).  Returns 0 for GEO."""
+    def calculate_doppler_shift(self, frequency_ghz, elevation_deg, radial_velocity_km_s=None):
+        '''Doppler shift in kHz. Uses v_r = v_orb * (Re / Rs) * cos(el) for non-GEO orbits.'''
         if self.orbit_type == 'GEO':
             return 0.0
-        
+
         if radial_velocity_km_s is None:
-            # Maximum radial velocity at horizon
-            # v_r = v * cos(elevation)
             el_rad = np.radians(elevation_deg)
-            radial_velocity_km_s = self.velocity_km_s * np.cos(el_rad)
-        
-        # delta_f = f * (v_r / c)
-        c_km_s = C_LIGHT / 1000  # km/s
-        doppler_hz = frequency_ghz * 1e9 * (radial_velocity_km_s / c_km_s)
-        
-        return doppler_hz / 1000  # kHz
+            radial_velocity_km_s = self.velocity_km_s * (self.Re / self.Rs) * np.cos(el_rad)
+
+        c_km_s = C_LIGHT / 1000.0
+        doppler_hz = (frequency_ghz * 1000000000.0) * (radial_velocity_km_s / c_km_s)
+        return float(doppler_hz / 1000.0)
     
     def calculate_propagation_delay(self, distance_km=None):
         """One-way propagation delay in milliseconds."""
@@ -124,74 +123,141 @@ class GeometryCalculator:
         return 2 * self.calculate_propagation_delay(distance_km)
     
     def calculate_central_angle(self, lat_gs_deg, lon_gs_deg, lon_sat_deg, lat_sat_deg=0.0):
-        """Central angle (radians) between ground station and sub-satellite point."""
         lat_gs_rad = np.radians(lat_gs_deg)
         lat_sat_rad = np.radians(lat_sat_deg)
         delta_lon_rad = np.radians(lon_gs_deg - lon_sat_deg)
-        
-        # Haversine-style formula, valid for any orbit type
-        gamma = np.arccos(
-            np.sin(lat_gs_rad) * np.sin(lat_sat_rad) + 
-            np.cos(lat_gs_rad) * np.cos(lat_sat_rad) * np.cos(delta_lon_rad)
+
+        cos_gamma = (
+            np.sin(lat_gs_rad) * np.sin(lat_sat_rad)
+            + np.cos(lat_gs_rad) * np.cos(lat_sat_rad) * np.cos(delta_lon_rad)
         )
-        return gamma  # radians
+        gamma = np.arccos(np.clip(cos_gamma, -1.0, 1.0))
+        return float(gamma)
     
-    def calculate_slant_range(self, lat_gs_deg, lon_gs_deg, lon_sat_deg,
-                              altitude_km=None, lat_sat_deg=0.0):
-        """Slant range in km.  d = √(Re² + Rs² − 2·Re·Rs·cos γ)"""
+    def calculate_slant_range(self, lat_gs_deg, lon_gs_deg, lon_sat_deg, altitude_km=None, lat_sat_deg=0.0, *args, **kwargs):
+        from .constants import EARTH_SEMI_MAJOR, EARTH_ECCENTRICITY_SQ, EARTH_ROTATION_RATE
+
+        gs_alt_km = args[0] if len(args) > 0 else kwargs.get('gs_alt_km', 0.0)
+
         if altitude_km is None:
             Rs = self.Rs
+        elif self.orbit_type == 'GEO' and abs(float(altitude_km) - 35786.0) < 0.5:
+            Rs = (self.mu / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
         else:
-            Rs = self.Re + altitude_km
-        
-        gamma = self.calculate_central_angle(lat_gs_deg, lon_gs_deg, lon_sat_deg, lat_sat_deg)
-        
-        d = np.sqrt(self.Re**2 + Rs**2 - 2 * self.Re * Rs * np.cos(gamma))
-        return d  # km
+            Rs = EARTH_SEMI_MAJOR + float(altitude_km)
+
+        lat_g = np.radians(lat_gs_deg)
+        lon_g = np.radians(lon_gs_deg)
+        N = EARTH_SEMI_MAJOR / np.sqrt(1.0 - EARTH_ECCENTRICITY_SQ * (np.sin(lat_g) ** 2))
+        gs_ecef = np.array([
+            (N + gs_alt_km) * np.cos(lat_g) * np.cos(lon_g),
+            (N + gs_alt_km) * np.cos(lat_g) * np.sin(lon_g),
+            (N * (1.0 - EARTH_ECCENTRICITY_SQ) + gs_alt_km) * np.sin(lat_g),
+        ])
+
+        lat_s = np.radians(lat_sat_deg)
+        lon_s = np.radians(lon_sat_deg)
+        sat_ecef = np.array([
+            Rs * np.cos(lat_s) * np.cos(lon_s),
+            Rs * np.cos(lat_s) * np.sin(lon_s),
+            Rs * np.sin(lat_s),
+        ])
+        return float(np.linalg.norm(sat_ecef - gs_ecef))
     
-    def calculate_elevation_angle(self, lat_gs_deg, lon_gs_deg, lon_sat_deg,
-                                   altitude_km=None, lat_sat_deg=0.0):
-        """Elevation angle in degrees (P.618-13 Eq. 2)."""
+    def calculate_elevation_angle(self, lat_gs_deg, lon_gs_deg, lon_sat_deg, altitude_km=None, lat_sat_deg=0.0, *args, **kwargs):
+        from .constants import EARTH_SEMI_MAJOR, EARTH_ECCENTRICITY_SQ, EARTH_ROTATION_RATE
+
+        gs_alt_km = args[0] if len(args) > 0 else kwargs.get('gs_alt_km', 0.0)
+
         if altitude_km is None:
             Rs = self.Rs
+        elif self.orbit_type == 'GEO' and abs(float(altitude_km) - 35786.0) < 0.5:
+            Rs = (self.mu / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
         else:
-            Rs = self.Re + altitude_km
-        
-        gamma = self.calculate_central_angle(lat_gs_deg, lon_gs_deg, lon_sat_deg, lat_sat_deg)
-        
-        if np.sin(gamma) < 1e-10:
-            return 90.0  # satellite directly overhead
-        
-        E = np.arctan((np.cos(gamma) - self.Re/Rs) / np.sin(gamma))
-        return np.degrees(E)  # degrees
+            Rs = EARTH_SEMI_MAJOR + float(altitude_km)
+
+        lat_g = np.radians(lat_gs_deg)
+        lon_g = np.radians(lon_gs_deg)
+        N = EARTH_SEMI_MAJOR / np.sqrt(1.0 - EARTH_ECCENTRICITY_SQ * (np.sin(lat_g) ** 2))
+        gs_ecef = np.array([
+            (N + gs_alt_km) * np.cos(lat_g) * np.cos(lon_g),
+            (N + gs_alt_km) * np.cos(lat_g) * np.sin(lon_g),
+            (N * (1.0 - EARTH_ECCENTRICITY_SQ) + gs_alt_km) * np.sin(lat_g),
+        ])
+
+        lat_s = np.radians(lat_sat_deg)
+        lon_s = np.radians(lon_sat_deg)
+        sat_ecef = np.array([
+            Rs * np.cos(lat_s) * np.cos(lon_s),
+            Rs * np.cos(lat_s) * np.sin(lon_s),
+            Rs * np.sin(lat_s),
+        ])
+
+        range_vec = sat_ecef - gs_ecef
+        range_km = float(np.linalg.norm(range_vec))
+        if range_km < 1e-9:
+            return 90.0
+
+        z = (
+            np.cos(lat_g) * np.cos(lon_g) * range_vec[0]
+            + np.cos(lat_g) * np.sin(lon_g) * range_vec[1]
+            + np.sin(lat_g) * range_vec[2]
+        )
+        return float(np.degrees(np.arcsin(np.clip(z / range_km, -1.0, 1.0))))
     
     def calculate_polarization_angle(self, lat_gs_deg, lon_gs_deg, lon_sat_deg):
         """Polarization tilt angle in degrees (P.618-14 Annex 1)."""
         lat_rad = np.radians(lat_gs_deg)
         delta_lon_rad = np.radians(lon_sat_deg - lon_gs_deg)
-        
-        if np.abs(lat_gs_deg) < 0.1:
-            return 0.0  # at equator
-        
-        tau = np.arctan(np.sin(delta_lon_rad) / np.tan(lat_rad))
-        return np.degrees(tau)  # degrees
+
+        if abs(lat_gs_deg) < 1e-12 and abs(np.sin(delta_lon_rad)) < 1e-12:
+            return 0.0
+
+        tau = np.arctan2(np.sin(delta_lon_rad), np.tan(lat_rad))
+        return float(np.degrees(tau))  # degrees
     
-    def calculate_azimuth_angle(self, lat_gs_deg, lon_gs_deg, lon_sat_deg):
-        """Azimuth angle in degrees (0–360, North = 0)."""
-        lat_rad = np.radians(lat_gs_deg)
-        delta_lon_rad = np.radians(lon_sat_deg - lon_gs_deg)
-        
-        x = np.sin(delta_lon_rad)
-        y = np.cos(delta_lon_rad) * np.sin(lat_rad)
-        
-        azimuth_rad = np.arctan2(x, -y)
-        azimuth_deg = np.degrees(azimuth_rad)
-        
-        # Convert to 0-360 range
-        if azimuth_deg < 0:
-            azimuth_deg += 360
-        
-        return azimuth_deg  # degrees
+    def calculate_azimuth_angle(self, lat_gs_deg, lon_gs_deg, lon_sat_deg, *args, **kwargs):
+        from .constants import EARTH_SEMI_MAJOR, EARTH_ECCENTRICITY_SQ, EARTH_ROTATION_RATE
+
+        lat_sat_deg = args[0] if len(args) > 0 else kwargs.get('lat_sat_deg', 0.0)
+        altitude_km = args[1] if len(args) > 1 else kwargs.get('altitude_km', None)
+        gs_alt_km = args[2] if len(args) > 2 else kwargs.get('gs_alt_km', 0.0)
+
+        if altitude_km is None:
+            Rs = self.Rs
+        elif self.orbit_type == 'GEO' and abs(float(altitude_km) - 35786.0) < 0.5:
+            Rs = (self.mu / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
+        else:
+            Rs = EARTH_SEMI_MAJOR + float(altitude_km)
+
+        lat_g = np.radians(lat_gs_deg)
+        lon_g = np.radians(lon_gs_deg)
+        N = EARTH_SEMI_MAJOR / np.sqrt(1.0 - EARTH_ECCENTRICITY_SQ * (np.sin(lat_g) ** 2))
+        gs_ecef = np.array([
+            (N + gs_alt_km) * np.cos(lat_g) * np.cos(lon_g),
+            (N + gs_alt_km) * np.cos(lat_g) * np.sin(lon_g),
+            (N * (1.0 - EARTH_ECCENTRICITY_SQ) + gs_alt_km) * np.sin(lat_g),
+        ])
+
+        lat_s = np.radians(lat_sat_deg)
+        lon_s = np.radians(lon_sat_deg)
+        sat_ecef = np.array([
+            Rs * np.cos(lat_s) * np.cos(lon_s),
+            Rs * np.cos(lat_s) * np.sin(lon_s),
+            Rs * np.sin(lat_s),
+        ])
+
+        range_vec = sat_ecef - gs_ecef
+        s = (
+            np.sin(lat_g) * np.cos(lon_g) * range_vec[0]
+            + np.sin(lat_g) * np.sin(lon_g) * range_vec[1]
+            - np.cos(lat_g) * range_vec[2]
+        )
+        e = -np.sin(lon_g) * range_vec[0] + np.cos(lon_g) * range_vec[1]
+
+        if abs(e) < 1e-12 and abs(s) < 1e-12:
+            return 0.0
+        return float(np.degrees(np.arctan2(e, -s)) % 360.0)
 
 
 # --- General link budget (base class) --------------------------------------
@@ -218,86 +284,119 @@ class GeneralLinkBudget:
     
     # -- Atmospheric / gaseous (P.676-12) ------------------------------------
 
-    def calculate_atmospheric_attenuation(self, frequency_ghz, elevation_deg,
-                                         water_vapor_density=7.5):
-        """Gaseous attenuation in dB (oxygen + water vapor, P.676-12)."""
-        if elevation_deg < 5:
-            elevation_deg = 5  # Minimum for this model
-        
-        f = frequency_ghz
-        rho = water_vapor_density
-        
-        # Oxygen attenuation (simplified ITU-R P.676-12)
-        # Static values: h_o = 6.0 km, h_w = 2.0 km
-        h_o = 6.0  # km - equivalent height for oxygen
-        h_w = 2.0  # km - equivalent height for water vapor
-        
-        if f <= 54:
-            gamma_o = (7.2 * (f**2.9) / (f**2 + 0.34) * 1e-3 +
-                      0.62 * f**2.9 / (67 - f)**2 * 1e-3)
+    def calculate_atmospheric_attenuation(
+        self, frequency_ghz, elevation_deg, water_vapor_density=7.5
+    ):
+        '''Gaseous attenuation in dB (oxygen + water vapor, ITU-R P.676-12 Annex 2 approximation).'''
+        if elevation_deg < 5.0:
+            elevation_deg = 5.0
+        f = max(float(frequency_ghz), 0.0)
+        rho = max(float(water_vapor_density), 0.0)
+        if f <= 0.0:
+            return 0.0
+
+        h_o = 6.0
+        h_w = 2.0
+
+        # Oxygen specific attenuation gamma_o (dB/km) with proper f^2 scaling and 60 GHz O2 band
+        if f <= 54.0:
+            gamma_o = (
+                7.2 / (f ** 2 + 0.34)
+                + 0.62 / ((54.0 - f) ** 1.16 + 0.83)
+            ) * (f ** 2) * 1e-3
+        elif f < 66.0:
+            # 60 GHz oxygen absorption complex (~15 dB/km peak at sea level, ~90+ dB zenith)
+            gamma_edge = (
+                7.2 / (54.0 ** 2 + 0.34) + 0.62 / 0.83
+            ) * (54.0 ** 2) * 1e-3
+            gamma_o = gamma_edge + 13.0 * np.exp(-(((f - 60.0) / 2.6) ** 2))
         else:
-            gamma_o = 0.0
-        
-        # Water vapor attenuation (simplified)
-        if f > 10:
-            gamma_w = (0.067 + 3.0 / ((f - 22.3)**2 + 7.3)) * rho * f**2 * 1e-4
-        else:
-            gamma_w = 0.0
-        
-        # Total zenith attenuation
+            gamma_o = (
+                7.2 / (f ** 2 + 0.34)
+                + 0.62 / ((f - 66.0) ** 1.16 + 0.83)
+            ) * (f ** 2) * 1e-3
+
+        # Water vapor specific attenuation gamma_w (dB/km) continuous for all f > 0
+        gamma_w = (
+            0.050
+            + 0.0021 * rho
+            + 3.6 / ((f - 22.2) ** 2 + 8.5)
+            + 10.6 / ((f - 183.3) ** 2 + 9.0)
+        ) * (f ** 2) * rho * 1e-4
+
         A_zenith = gamma_o * h_o + gamma_w * h_w
-        
-        # Slant path correction
         sin_E = np.sin(np.radians(elevation_deg))
-        A_atm = A_zenith / sin_E
-        
-        return A_atm
+        return float(A_zenith / sin_E)
     
     # -- Rain attenuation (P.618, P.838-3) ----------------------------------
 
-    def calculate_rain_attenuation(self, frequency_ghz, elevation_deg, 
-                                   rain_rate, polarization_tilt_deg=45,
-                                   station_height_km=0,
-                                   rain_height_km=3.0):
-        """Rain attenuation in dB.  A = γ_R · L_eff · r  (P.618/P.838-3)."""
+    def calculate_rain_attenuation(
+        self,
+        frequency_ghz,
+        elevation_deg,
+        rain_rate,
+        polarization_tilt_deg=45,
+        station_height_km=0,
+        rain_height_km=3.0,
+    ):
+        '''Rain attenuation in dB (ITU-R P.618-13 §2.2.1.1 / P.838-3 with height guard & vertical factor v_001).'''
         if rain_rate <= 0 or frequency_ghz <= 0:
             return 0.0
-        
-        f = frequency_ghz
-        E = np.radians(elevation_deg)
-        
-        # Get rain coefficients from ITU-R P.838-3
+
+        h_r = float(rain_height_km)
+        h_s = float(station_height_km)
+        if h_s >= h_r:
+            return 0.0
+
+        f = float(frequency_ghz)
+        el_eff = max(float(elevation_deg), 0.5)
+        E = np.radians(el_eff)
+        sin_E = float(np.sin(E))
+        cos_E = float(np.cos(E))
+
         k_h, k_v, alpha_h, alpha_v = self._get_rain_coefficients(f)
-        
-        # Polarization-weighted coefficients
+
         tau = np.radians(polarization_tilt_deg)
-        k = (k_h + k_v + (k_h - k_v) * np.cos(E)**2 * np.cos(2*tau)) / 2
-        alpha = (k_h*alpha_h + k_v*alpha_v + 
-                (k_h*alpha_h - k_v*alpha_v) * np.cos(E)**2 * np.cos(2*tau)) / (2*k)
-        
-        # Specific attenuation
-        gamma_R = k * (rain_rate ** alpha)
-        
-        # Rain height from USER INPUT (previously hardcoded)
-        h_r = rain_height_km
-        
-        # Slant path length
-        h_s = station_height_km
-        if elevation_deg >= 5:
-            L_s = (h_r - h_s) / np.sin(E)
+        k = (k_h + k_v + (k_h - k_v) * (cos_E ** 2) * np.cos(2.0 * tau)) / 2.0
+        alpha = (
+            k_h * alpha_h + k_v * alpha_v
+            + (k_h * alpha_h - k_v * alpha_v) * (cos_E ** 2) * np.cos(2.0 * tau)
+        ) / (2.0 * k)
+
+        gamma_R = float(k * (float(rain_rate) ** alpha))
+        if gamma_R <= 0.0:
+            return 0.0
+
+        dh = h_r - h_s
+        if el_eff >= 5.0:
+            L_s = dh / sin_E
         else:
-            L_s = 2 * (h_r - h_s) / (np.sin(E)**2 + 2*(h_r-h_s)/8500)**0.5
-        
-        # Horizontal projection
-        L_g = L_s * np.cos(E)
-        
-        # Reduction factor
-        r = 1 / (1 + 0.78 * np.sqrt(L_g * gamma_R / f) - 0.38 * (1 - np.exp(-2*L_g)))
-        
-        # Total rain attenuation
-        A_rain = gamma_R * L_s * r
-        
-        return A_rain
+            L_s = 2.0 * dh / np.sqrt(sin_E ** 2 + 2.0 * dh / 8500.0)
+
+        L_g = L_s * cos_E
+
+        # Horizontal reduction factor r_001 (ITU-R P.618-13 eq. 21)
+        r_denom = 1.0 + 0.78 * np.sqrt(L_g * gamma_R / f) - 0.38 * (1.0 - np.exp(-2.0 * L_g))
+        r_001 = min(1.0 / max(r_denom, 0.1), 1.0)
+
+        # Vertical adjustment factor v_001 (ITU-R P.618-13 eq. 22-24)
+        if L_g * r_001 > 1e-9:
+            zeta = float(np.degrees(np.arctan(dh / (L_g * r_001))))
+        else:
+            zeta = 90.0
+
+        if zeta > el_eff:
+            L_R = (L_g * r_001) / max(cos_E, 1e-6)
+        else:
+            L_R = dh / sin_E
+
+        v_denom = 1.0 + np.sqrt(sin_E) * (
+            31.0 * (1.0 - np.exp(-el_eff)) * np.sqrt(L_R * gamma_R) / (f ** 2) - 0.45
+        )
+        v_001 = min(1.0 / max(v_denom, 0.2), 1.0)
+
+        L_E = min(L_R * v_001, L_s)
+        return float(max(gamma_R * L_E, 0.0))
     
     def _get_rain_coefficients(self, frequency_ghz):
         """Interpolate k_h, k_v, alpha_h, alpha_v from P.838-3 table."""
@@ -359,46 +458,38 @@ class GeneralLinkBudget:
     
     # -- Scintillation (P.618-13 §2.4.1) -------------------------------------
 
-    def calculate_scintillation(self, frequency_ghz, elevation_deg,
-                                antenna_diameter_m, antenna_efficiency=0.6):
-        """Tropospheric scintillation fade depth in dB (P.618-13)."""
-        if elevation_deg <= 4:
-            elevation_deg = 4  # Minimum for this model
-        
-        if antenna_diameter_m <= 0:
+    def calculate_scintillation(
+        self, frequency_ghz, elevation_deg, antenna_diameter_m, antenna_efficiency=0.6
+    ):
+        '''Tropospheric scintillation fade depth in dB (ITU-R P.618-13 §2.4.1).'''
+        if elevation_deg <= 4.0:
+            elevation_deg = 4.0
+        if antenna_diameter_m <= 0.0 or frequency_ghz <= 0.0:
             return 0.0
-        
-        f = frequency_ghz
+        f = float(frequency_ghz)
         E = np.radians(elevation_deg)
-        
-        # Effective antenna diameter
-        D_eff = np.sqrt(antenna_efficiency) * antenna_diameter_m
-        
-        # Reference scintillation intensity
-        # Static value from SCINTILLATION_PARAMS
-        sigma_ref = SCINTILLATION_PARAMS.get('sigma_ref', 3.6e-3)
-        
-        # Antenna averaging factor
-        D_lambda = D_eff * f / 0.3  # D/lambda in GHz equivalent
-        if D_lambda > 0:
-            x = 1.22 * D_lambda**2
-            # Compute inner value and ensure non-negative before sqrt
-            inner_val = (3.86 * (x**2 + 1)**(11/12) * 
-                        np.sin(11/6 * np.arctan(1/x)) - 7.08 * x**(5/6))
-            g_D = np.sqrt(max(inner_val, 0.0))
+        sin_E = max(float(np.sin(E)), 0.05)
+
+        h_L = SCINTILLATION_PARAMS.get('href_m', 1000.0)
+        L = 2.0 * h_L / (np.sqrt(sin_E ** 2 + 2.35e-4) + sin_E)
+
+        D_eff = np.sqrt(max(float(antenna_efficiency), 0.01)) * float(antenna_diameter_m)
+        x = SCINTILLATION_PARAMS.get('Deff_factor', 1.22) * (D_eff ** 2) * (f / L)
+
+        if x > 1e-12:
+            inner_val = (
+                3.86 * ((x ** 2 + 1.0) ** (11.0 / 12.0)) * np.sin((11.0 / 6.0) * np.arctan(1.0 / x))
+                - 7.08 * (x ** (5.0 / 6.0))
+            )
+            g_D = float(np.sqrt(max(inner_val, 0.0)))
         else:
             g_D = 1.0
-        
-        # Bounds check to avoid sqrt of negative
-        sin_E = max(np.sin(E), 0.05)
-        
-        # Standard deviation
-        sigma = sigma_ref * (f**0.45) * g_D / (sin_E**1.3)
-        
-        # Fade for 0.01% time
+
+        n_wet = SCINTILLATION_PARAMS.get('Nwet_standard', 42.0)
+        sigma_ref = SCINTILLATION_PARAMS.get('sigma_ref', 0.0036) + 1e-4 * n_wet
+        sigma = sigma_ref * (f ** (7.0 / 12.0)) * g_D / (sin_E ** 1.2)
         A_scint = 2.6 * sigma
-        
-        return A_scint
+        return float(A_scint)
     
     # -- Total atmospheric loss ----------------------------------------------
 
@@ -425,8 +516,8 @@ class GeneralLinkBudget:
         A_scint = self.calculate_scintillation(
             frequency_ghz, elevation_deg, antenna_diameter_m)
         
-        # Total (statistical combination for rain and scintillation per ITU-R P.618)
-        A_total = A_gas + np.sqrt(A_rain**2 + A_scint**2) + A_cloud
+        # Total (statistical combination per ITU-R P.618-13 §2.5)
+        A_total = A_gas + np.sqrt((A_rain + A_cloud) ** 2 + A_scint ** 2)
         
         return {
             'gaseous_db': A_gas,
@@ -440,7 +531,7 @@ class GeneralLinkBudget:
 
     def calculate_antenna_gain(self, diameter_m, frequency_ghz, efficiency=0.6):
         """Antenna gain in dBi (S.580-6).  G = 20·lg(D) + 20·lg(f) + 10·lg(η) + 20.4"""
-        if diameter_m <= 0 or frequency_ghz <= 0:
+        if diameter_m <= 0 or frequency_ghz <= 0 or efficiency <= 0:
             return 0.0
         
         # Aperture efficiency
@@ -480,29 +571,28 @@ class GeneralLinkBudget:
     
     # -- System noise temperature (P.372) ------------------------------------
 
-    def calculate_system_noise_temperature(self, antenna_noise_temp_k,
-                                           receiver_noise_temp_k,
-                                           feed_loss_db=0.5):
-        """System noise temperature in Kelvin.  T_sys = T_ant + T_line + T_rx/L"""
+    def calculate_system_noise_temperature(
+        self, antenna_noise_temp_k, receiver_noise_temp_k, feed_loss_db=0.5
+    ):
+        '''System noise temperature referenced to LNA/receiver input plane (K).
+        T_sys = T_ant / L + T_0 * (1 - 1 / L) + T_rx, matching G/T = G - L_feed - L_point - 10*log10(T_sys).
+        '''
         T_0 = REFERENCE_TEMPERATURES.get('T0', 290.0)
-        
-        L = 10**(feed_loss_db / 10)  # Convert to linear
-        
-        T_line = T_0 * (L - 1)
-        T_sys = antenna_noise_temp_k + T_line + receiver_noise_temp_k / L
-        
-        return T_sys
+        L = 10.0 ** (max(float(feed_loss_db), 0.0) / 10.0)
+        T_sys = (antenna_noise_temp_k / L) + T_0 * (1.0 - 1.0 / L) + receiver_noise_temp_k
+        return float(T_sys)
     
     def calculate_antenna_noise_temperature(self, elevation_deg, 
                                             rain_attenuation_db=0):
         """Antenna noise temperature in Kelvin (sky + ground + rain)."""
-        # Sky temperature model (simplified)
-        if elevation_deg < 10:
-            T_sky = 50 + 280 * (10 - elevation_deg) / 10
-        elif elevation_deg < 90:
-            T_sky = 10 + 40 * (90 - elevation_deg) / 80
+        el = max(float(elevation_deg), 0.0)
+        # Sky/ground temperature model clamped to physical [10 K, 290 K]
+        if el < 10.0:
+            T_sky = 50.0 + (290.0 - 50.0) * (10.0 - el) / 10.0
+        elif el < 90.0:
+            T_sky = 10.0 + 40.0 * (90.0 - el) / 80.0
         else:
-            T_sky = 10  # Cosmic background
+            T_sky = 10.0  # Cosmic background
         
         # Rain contribution
         if rain_attenuation_db > 0:
@@ -568,10 +658,10 @@ class GeneralLinkBudget:
         return ber
     
     def calculate_ber_8psk(self, ebn0_db):
-        """BER for 8-PSK modulation"""
-        ebn0_linear = 10**(ebn0_db / 10)
-        ber = (2/3) * erfc(np.sqrt(0.5 * ebn0_linear * np.sin(np.pi/8)**2))
-        return ber
+        '''BER for Gray-coded 8-PSK modulation: (1/3) * erfc(sqrt(3 * Eb/N0) * sin(pi/8)).'''
+        ebn0_linear = 10.0 ** (ebn0_db / 10.0)
+        ber = (1.0 / 3.0) * erfc(np.sqrt(3.0 * ebn0_linear) * np.sin(np.pi / 8.0))
+        return float(ber)
     
     # -- Channel capacity ----------------------------------------------------
 
@@ -616,8 +706,8 @@ class UplinkBudget(GeneralLinkBudget):
         super().__init__(orbit_type)
     
     def calculate_intermodulation_carrier(self, c_im_db=-30):
-        """Intermodulation C/IM in dB (typical −25 to −35)."""
-        return c_im_db
+        '''Return positive carrier-to-intermodulation ratio C/IM in dB (consistent with calculate_combined_cn0).'''
+        return abs(float(c_im_db))
 
 
 # --- Complete link budget ---------------------------------------------------
@@ -633,139 +723,108 @@ class LinkBudget(GeneralLinkBudget):
     def calculate_combined_cn0(self, cn0_uplink_db, cn0_downlink_db, 
                                c_im_db=30, bandwidth_hz=36e6):
         """Combined C/N₀ via reciprocal sum (S.1328)."""
-        # Convert to linear
-        cn0_up_linear = 10**(cn0_uplink_db / 10)
-        cn0_dn_linear = 10**(cn0_downlink_db / 10)
-        
-        # Convert C/IM [dB] to C/IM0 [dB-Hz] by adding bandwidth
-        # C/IM0 = C/IM + 10*log10(B)
-        c_im0_db = c_im_db + 10 * np.log10(bandwidth_hz)
-        c_im0_linear = 10**(c_im0_db / 10)
-        
-        # Reciprocal sum (now all in same units: dB-Hz)
-        cn0_total_linear = 1 / (1/cn0_up_linear + 1/cn0_dn_linear + 1/c_im0_linear)
-        
-        # Convert back to dB
-        cn0_total_db = 10 * np.log10(cn0_total_linear)
-        
-        return cn0_total_db
+        cn0_up_linear = 10.0 ** (cn0_uplink_db / 10.0)
+        cn0_dn_linear = 10.0 ** (cn0_downlink_db / 10.0)
+
+        inv_total = 1.0 / cn0_up_linear + 1.0 / cn0_dn_linear
+
+        # Convert C/IM [dB] to C/IM0 [dB-Hz] = C/IM + 10*log10(B) when finite & B > 0
+        if (
+            c_im_db is not None
+            and np.isfinite(c_im_db)
+            and bandwidth_hz is not None
+            and bandwidth_hz > 0
+        ):
+            c_im0_db = abs(float(c_im_db)) + 10.0 * np.log10(float(bandwidth_hz))
+            inv_total += 1.0 / (10.0 ** (c_im0_db / 10.0))
+
+        cn0_total_linear = 1.0 / inv_total
+        return float(10.0 * np.log10(cn0_total_linear))
     
-    def calculate_complete_link(self, 
-                                gs_tx_power_dbw=20,
-                                gs_antenna_diameter_m=2.4,
-                                uplink_frequency_ghz=14.0,
-                                sat_gt_db=-8,
-                                sat_eirp_dbw=40,
-                                gs_rx_antenna_diameter_m=2.4,
-                                downlink_frequency_ghz=12.0,
-                                gs_rx_noise_temp_k=120,
-                                lat_gs_deg=40.0,
-                                lon_gs_deg=10.0,
-                                lon_sat_deg=0.0,
-                                rain_rate=25,
-                                bit_rate_mbps=10,
-                                required_ebn0_db=6.0,
-                                c_im_db=-30):
-        """Full uplink + downlink budget returning a results dict."""
-        # Geometry calculations
+    def calculate_complete_link(
+        self,
+        gs_tx_power_dbw=20,
+        gs_antenna_diameter_m=2.4,
+        uplink_frequency_ghz=14.0,
+        sat_gt_db=-8,
+        sat_eirp_dbw=40,
+        gs_rx_antenna_diameter_m=2.4,
+        downlink_frequency_ghz=12.0,
+        gs_rx_noise_temp_k=120,
+        lat_gs_deg=40.0,
+        lon_gs_deg=10.0,
+        lon_sat_deg=0.0,
+        rain_rate=25,
+        bit_rate_mbps=10,
+        required_ebn0_db=6.0,
+        c_im_db=-30,
+    ):
+        '''Full uplink + downlink budget returning a results dict (normalizes C/IM sign).'''
         distance_km = self.geometry.calculate_slant_range(
-            lat_gs_deg, lon_gs_deg, lon_sat_deg)
+            lat_gs_deg, lon_gs_deg, lon_sat_deg
+        )
         elevation_deg = self.geometry.calculate_elevation_angle(
-            lat_gs_deg, lon_gs_deg, lon_sat_deg)
-        
-        # --- UPLINK (#1-#9) ---
-        
-        # #1: Ground station EIRP
+            lat_gs_deg, lon_gs_deg, lon_sat_deg
+        )
+
         gs_tx_gain = self.calculate_antenna_gain(
-            gs_antenna_diameter_m, uplink_frequency_ghz)
+            gs_antenna_diameter_m, uplink_frequency_ghz
+        )
         gs_eirp = self.calculate_eirp(gs_tx_power_dbw, gs_tx_gain)
-        
-        # #2: Uplink FSPL
         uplink_fspl = self.calculate_fspl(uplink_frequency_ghz, distance_km)
-        
-        # #3: Uplink atmospheric losses
         uplink_atm = self.calculate_total_atmospheric_loss(
-            uplink_frequency_ghz, elevation_deg, rain_rate,
-            antenna_diameter_m=gs_antenna_diameter_m)
+            uplink_frequency_ghz,
+            elevation_deg,
+            rain_rate,
+            antenna_diameter_m=gs_antenna_diameter_m,
+        )
         uplink_total_loss = uplink_fspl + uplink_atm['total_db']
-        
-        # #4: Satellite G/T (given)
-        # #5: Uplink C/N0
         uplink_cn0 = self.calculate_cn0(gs_eirp, uplink_total_loss, sat_gt_db)
-        
-        # #6: Uplink C/N
-        uplink_cn = self.calculate_cn(uplink_cn0, 36e6)
-        
-        # #7: Uplink Eb/N0
-        bit_rate_bps = bit_rate_mbps * 1e6
+        uplink_cn = self.calculate_cn(uplink_cn0, 36000000.0)
+        bit_rate_bps = bit_rate_mbps * 1000000.0
         uplink_ebn0 = self.calculate_ebn0(uplink_cn0, bit_rate_bps)
-        
-        # #8: Uplink margin
         uplink_margin = self.calculate_link_margin(uplink_ebn0, required_ebn0_db)
-        
-        # --- DOWNLINK (#10-#17) ---
-        
-        # #10: Satellite EIRP (given)
-        # #11: Downlink FSPL
+
         downlink_fspl = self.calculate_fspl(downlink_frequency_ghz, distance_km)
-        
-        # #12: Downlink atmospheric losses
         downlink_atm = self.calculate_total_atmospheric_loss(
-            downlink_frequency_ghz, elevation_deg, rain_rate,
-            antenna_diameter_m=gs_rx_antenna_diameter_m)
+            downlink_frequency_ghz,
+            elevation_deg,
+            rain_rate,
+            antenna_diameter_m=gs_rx_antenna_diameter_m,
+        )
         downlink_total_loss = downlink_fspl + downlink_atm['total_db']
-        
-        # #13: Ground station G/T
         gs_rx_gain = self.calculate_antenna_gain(
-            gs_rx_antenna_diameter_m, downlink_frequency_ghz)
+            gs_rx_antenna_diameter_m, downlink_frequency_ghz
+        )
         gs_ant_noise = self.calculate_antenna_noise_temperature(
-            elevation_deg, downlink_atm['rain_db'])
+            elevation_deg, downlink_atm['rain_db']
+        )
         gs_sys_noise = self.calculate_system_noise_temperature(
-            gs_ant_noise, gs_rx_noise_temp_k)
+            gs_ant_noise, gs_rx_noise_temp_k
+        )
         gs_gt = self.calculate_gt(gs_rx_gain, gs_sys_noise)
-        
-        # #14: Downlink C/N0
         downlink_cn0 = self.calculate_cn0(sat_eirp_dbw, downlink_total_loss, gs_gt)
-        
-        # #15: Downlink C/N
-        downlink_cn = self.calculate_cn(downlink_cn0, 36e6)
-        
-        # #16: Downlink Eb/N0
+        downlink_cn = self.calculate_cn(downlink_cn0, 36000000.0)
         downlink_ebn0 = self.calculate_ebn0(downlink_cn0, bit_rate_bps)
-        
-        # #17: Downlink margin
         downlink_margin = self.calculate_link_margin(downlink_ebn0, required_ebn0_db)
-        
-        # --- TOTAL LINK (#18-#21) ---
-        
-        # #18: Combined C/N0
-        # Pass bandwidth for C/IM to C/IM0 conversion
-        total_cn0 = self.calculate_combined_cn0(uplink_cn0, downlink_cn0, c_im_db, 
-                                                bandwidth_hz=36e6)
-        
-        # #19: Total C/N
-        total_cn = self.calculate_cn(total_cn0, 36e6)
-        
-        # #20: Total Eb/N0
+
+        c_im_pos_db = abs(float(c_im_db)) if c_im_db is not None else None
+        total_cn0 = self.calculate_combined_cn0(
+            uplink_cn0, downlink_cn0, c_im_pos_db, bandwidth_hz=36000000.0
+        )
+        total_cn = self.calculate_cn(total_cn0, 36000000.0)
         total_ebn0 = self.calculate_ebn0(total_cn0, bit_rate_bps)
-        
-        # #21: Total margin
         total_margin = self.calculate_link_margin(total_ebn0, required_ebn0_db)
-        
-        # BER calculation
         ber = self.calculate_ber_qpsk(total_ebn0)
-        
-        # Build results dictionary
+
         results = {
-            # Geometry
             'orbit_type': self.geometry.orbit_type,
             'distance_km': distance_km,
             'elevation_deg': elevation_deg,
             'doppler_khz': self.geometry.calculate_doppler_shift(
-                downlink_frequency_ghz, elevation_deg),
+                downlink_frequency_ghz, elevation_deg
+            ),
             'propagation_delay_ms': self.geometry.calculate_propagation_delay(distance_km),
-            
-            # Uplink
             'gs_eirp_dbw': gs_eirp,
             'uplink_fspl_db': uplink_fspl,
             'uplink_atm_db': uplink_atm['total_db'],
@@ -773,8 +832,6 @@ class LinkBudget(GeneralLinkBudget):
             'uplink_cn_db': uplink_cn,
             'uplink_ebn0_db': uplink_ebn0,
             'uplink_margin_db': uplink_margin,
-            
-            # Downlink
             'sat_eirp_dbw': sat_eirp_dbw,
             'downlink_fspl_db': downlink_fspl,
             'downlink_atm_db': downlink_atm['total_db'],
@@ -783,19 +840,14 @@ class LinkBudget(GeneralLinkBudget):
             'downlink_cn_db': downlink_cn,
             'downlink_ebn0_db': downlink_ebn0,
             'downlink_margin_db': downlink_margin,
-            
-            # Total
             'total_cn0_db': total_cn0,
             'total_cn_db': total_cn,
             'total_ebn0_db': total_ebn0,
             'total_margin_db': total_margin,
             'ber': ber,
-            
-            # Link status
             'link_closes': total_margin > 0,
-            'limiting_link': 'uplink' if uplink_cn0 < downlink_cn0 else 'downlink'
+            'limiting_link': 'uplink' if uplink_cn0 < downlink_cn0 else 'downlink',
         }
-        
         return results
     
     def calculate_geometry(self, lat_gs_deg, lon_gs_deg, lon_sat_deg, altitude_km=None):
@@ -808,7 +860,7 @@ class LinkBudget(GeneralLinkBudget):
                 lat_gs_deg, lon_gs_deg, lon_sat_deg, altitude_km
             ),
             'azimuth_deg': self.geometry.calculate_azimuth_angle(
-                lat_gs_deg, lon_gs_deg, lon_sat_deg
+                lat_gs_deg, lon_gs_deg, lon_sat_deg, altitude_km=altitude_km
             ),
             'polarization_angle_deg': self.geometry.calculate_polarization_angle(
                 lat_gs_deg, lon_gs_deg, lon_sat_deg
@@ -864,10 +916,9 @@ class LinkBudget(GeneralLinkBudget):
         gs_tx_gain = self.calculate_antenna_gain(
             gs_antenna_diameter_m, uplink_frequency_ghz, gs_antenna_efficiency)
         
-        # #2: Ground station EIRP (IBO is subtracted here, consistent with OBO handling)
-        # IBO reduces effective transmitted power, not path loss
+        # #2: Ground station EIRP (transponder IBO is satellite-side backoff, not GS TX reduction)
         gs_eirp = self.calculate_eirp(
-            gs_tx_power_dbw - input_backoff_db, gs_tx_gain, gs_feed_loss_db, gs_pointing_loss_tx_db)
+            gs_tx_power_dbw, gs_tx_gain, gs_feed_loss_db, gs_pointing_loss_tx_db)
         
         # #3: Uplink FSPL
         uplink_fspl = self.calculate_fspl(uplink_frequency_ghz, distance_km)
@@ -1007,8 +1058,16 @@ class LinkBudget(GeneralLinkBudget):
         # #21: Total margin
         total_margin = self.calculate_link_margin(total_ebn0, ebn0_required_db)
         
-        # BER calculation
-        ber = self.calculate_ber_qpsk(total_ebn0)
+        # BER calculation honoring selected modulation and coding gain
+        mod_name = params.get('modulation', 'QPSK')
+        coding_gain_db = float(params.get('coding_gain_db', 0.0))
+        eff_ebn0 = total_ebn0 + coding_gain_db
+        try:
+            from .modulation import ModulationPerformance
+            ber_arr = ModulationPerformance.get_ber_curve(mod_name, np.array([eff_ebn0]))
+            ber = float(ber_arr[0])
+        except Exception:
+            ber = float(self.calculate_ber_qpsk(eff_ebn0))
         
         # Add data_rate_mbps to uplink/downlink for display
         uplink_results['data_rate_mbps'] = data_rate_bps / 1e6
@@ -1042,32 +1101,37 @@ class MonteCarloSimulator:
         self.mc_params = MONTE_CARLO_PARAMS
 
     def generate_rain_samples(self, n_samples, climate_zone='Temperate'):
-        """Random rain rates from a composite dry/wet model (P.837)."""
+        '''Random rain rates from a composite dry/wet Weibull model calibrated to ITU-R P.837 p001 targets.'''
         dist = self.mc_params['rain_distribution'].get(
-            climate_zone, self.mc_params['rain_distribution']['Temperate'])
-        
-        scale = dist['scale']
-        shape = dist['shape']
-        
-        # ITU-R P.837: fraction of time with rain varies by climate
-        # Approximate: Tropical ~5%, Mediterranean ~3%, Temperate ~2%, Polar ~1%
-        rain_prob = {'Tropical': 0.05, 'Mediterranean': 0.03, 'Continental': 0.025,
-                     'Temperate': 0.02, 'Polar': 0.01}
+            climate_zone, self.mc_params['rain_distribution']['Temperate']
+        )
+        shape = float(dist['shape'])
+        p001_target = float(dist.get('p001', 42.0))
+
+        rain_prob = {
+            'Tropical': 0.05,
+            'Mediterranean': 0.03,
+            'Continental': 0.025,
+            'Temperate': 0.02,
+            'Polar': 0.01,
+        }
         p_rain = rain_prob.get(climate_zone, 0.02)
-        
-        # Generate binary rain/no-rain
+
+        # Calibrate Weibull scale so unconditional P(R > p001_target) == 0.0001 (99.99% exceedance)
+        # P(R > x | rain) = exp(-(x / scale)^shape) = 1e-4 / p_rain
+        cond_exceed = min(max(1e-4 / p_rain, 1e-9), 0.99)
+        scale_eff = p001_target / ((-np.log(cond_exceed)) ** (1.0 / shape))
+
         is_raining = np.random.random(n_samples) < p_rain
-        
-        # Generate rain rates for rainy periods (Weibull distribution per ITU-R P.837)
         rain_rates = np.zeros(n_samples)
-        n_rainy = np.sum(is_raining)
+        n_rainy = int(np.sum(is_raining))
         if n_rainy > 0:
-            rain_rates[is_raining] = np.random.weibull(shape, n_rainy) * scale
-            
+            rain_rates[is_raining] = np.random.weibull(shape, n_rainy) * scale_eff
+
         return rain_rates
     
     def run_simulation(self, params, n_simulations=10000, climate_zone='Temperate'):
-        """Run Monte Carlo varying rain, cloud, vapor, and IBO."""
+        '''Run Monte Carlo varying rain (with sky-noise G/T degradation), cloud, vapor, and IBO.'''
         freq_ghz = params.get('downlink_frequency_ghz', 12.0)
         elevation_deg = params.get('elevation_deg', 45.0)
         base_margin = params.get('link_margin_db', 10.0)
@@ -1075,38 +1139,44 @@ class MonteCarloSimulator:
         station_height = params.get('gs_height_km', 0.0)
         rain_height = params.get('rain_height_km', 3.0)
         pol_tilt = params.get('polarization_tilt_deg', 45.0)
-        antenna_diameter = params.get('gs_antenna_diameter_m', 1.2)
+        antenna_diameter = params.get(
+            'gs_antenna_diameter_m_rx', params.get('gs_antenna_diameter_m', 1.2)
+        )
         cloud_base = params.get('cloud_liquid_water', 0.3)
-        
-        # IBO parameters for power control uncertainty
+        gs_lna_temp_k = params.get('gs_lna_temp_k', 120.0)
+        gs_feed_loss_db = params.get('gs_feed_loss_db', 0.5)
+
         ibo_nominal = params.get('input_backoff_db', 1.0)
-        ibo_std = params.get('ibo_uncertainty_db', 0.5)  # ±0.5 dB typical
-        
-        # Generate random atmospheric conditions
+        ibo_std = params.get('ibo_uncertainty_db', 0.5)
+
         rain_rates = self.generate_rain_samples(n_simulations, climate_zone)
-        
-        # Random cloud content (log-normal, correlated with rain)
+
         cloud_contents = np.random.lognormal(
-            mean=np.log(max(cloud_base, 0.01)), sigma=0.5, size=n_simulations)
+            mean=np.log(max(cloud_base, 0.01)), sigma=0.5, size=n_simulations
+        )
         cloud_contents = np.where(rain_rates > 5, cloud_contents * 1.5, cloud_contents)
         cloud_contents = np.clip(cloud_contents, 0, 3.0)
-        
-        # Random water vapor variation (normal, ±20%)
+
         water_vapors = np.random.normal(water_vapor, water_vapor * 0.2, n_simulations)
         water_vapors = np.clip(water_vapors, 0.5, 30.0)
-        
-        # Random IBO variation (power control uncertainty / HPA gain drift)
+
         ibo_variations = np.random.normal(ibo_nominal, ibo_std, n_simulations)
         ibo_variations = np.clip(ibo_variations, 0.0, ibo_nominal + 3 * ibo_std)
-        
-        # Calculate total attenuation for each sample
+
         total_attenuations = np.zeros(n_simulations)
         gaseous_att = np.zeros(n_simulations)
         rain_att = np.zeros(n_simulations)
         cloud_att = np.zeros(n_simulations)
         scint_att = np.zeros(n_simulations)
-        ibo_excess = np.zeros(n_simulations)  # IBO deviation from nominal
-        
+        ibo_excess = np.zeros(n_simulations)
+        noise_deg = np.zeros(n_simulations)
+
+        clear_ant_t = self.link_calc.calculate_antenna_noise_temperature(elevation_deg, 0.0)
+        clear_sys_t = max(
+            self.link_calc.calculate_system_noise_temperature(clear_ant_t, gs_lna_temp_k, gs_feed_loss_db),
+            1.0,
+        )
+
         for i in range(n_simulations):
             atm = self.link_calc.calculate_total_atmospheric_loss(
                 frequency_ghz=freq_ghz,
@@ -1117,37 +1187,44 @@ class MonteCarloSimulator:
                 antenna_diameter_m=antenna_diameter,
                 station_height_km=station_height,
                 rain_height_km=rain_height,
-                polarization_tilt_deg=pol_tilt
+                polarization_tilt_deg=pol_tilt,
             )
             total_attenuations[i] = atm['total_db']
             gaseous_att[i] = atm['gaseous_db']
             rain_att[i] = atm['rain_db']
             cloud_att[i] = atm['cloud_db']
             scint_att[i] = atm['scintillation_db']
-            ibo_excess[i] = ibo_variations[i] - ibo_nominal  # Excess IBO (reduces margin)
-        
-        # Calculate link margins
-        # base_margin is already the clear-sky margin
-        # Under rain: margin = base_margin - (excess_attenuation)
+            ibo_excess[i] = 0.6 * (ibo_variations[i] - ibo_nominal)
+
+            if rain_att[i] > 1e-4:
+                rain_ant_t = self.link_calc.calculate_antenna_noise_temperature(elevation_deg, rain_att[i])
+                rain_sys_t = max(
+                    self.link_calc.calculate_system_noise_temperature(rain_ant_t, gs_lna_temp_k, gs_feed_loss_db),
+                    1.0,
+                )
+                noise_deg[i] = max(0.0, 10.0 * np.log10(rain_sys_t / clear_sys_t))
+
         clear_sky_atten = self.link_calc.calculate_total_atmospheric_loss(
-            freq_ghz, elevation_deg, rain_rate=0, water_vapor=water_vapor,
-            cloud_content=cloud_base, antenna_diameter_m=antenna_diameter,
-            station_height_km=station_height, rain_height_km=rain_height,
-            polarization_tilt_deg=pol_tilt)['total_db']
-        
-        excess_attenuations = total_attenuations - clear_sky_atten
-        # Include IBO power control uncertainty in margin degradation
+            freq_ghz,
+            elevation_deg,
+            rain_rate=0,
+            water_vapor=water_vapor,
+            cloud_content=cloud_base,
+            antenna_diameter_m=antenna_diameter,
+            station_height_km=station_height,
+            rain_height_km=rain_height,
+            polarization_tilt_deg=pol_tilt,
+        )['total_db']
+
+        excess_attenuations = (total_attenuations - clear_sky_atten) + noise_deg
         link_margins = base_margin - excess_attenuations - ibo_excess
-        
-        # Statistics
+
         outage_mask = link_margins < 0
         availability = (1 - np.mean(outage_mask)) * 100
-        
-        # Percentiles for CDF
+
         percentiles = np.arange(0, 100.1, 0.1)
         margin_percentiles = np.percentile(link_margins, percentiles)
-        
-        # Confidence intervals
+
         ci_results = {}
         for ci in self.mc_params['confidence_levels']:
             pct = (1 - ci) * 100
@@ -1156,7 +1233,7 @@ class MonteCarloSimulator:
                 'rain_rate_threshold': np.percentile(rain_rates, 100 - pct),
                 'availability_pct': ci * 100,
             }
-        
+
         return {
             'link_margins': link_margins,
             'total_attenuations': total_attenuations,
@@ -1218,16 +1295,17 @@ class FadeDynamicsAnalyzer:
         from scipy.stats import norm
         probabilities = norm.cdf(noise)
         
-        # Map probability to rain rate using inverse exponential distribution
-        # Scale so that at 0.01% exceedance → rain_rate_001
-        r_scale = rain_rate_001 / (-np.log(0.0001))  # Scale parameter
-        rain_rates = np.zeros(n_samples)
-        
-        # Only ~2-5% of time has rain
+        # Map probability to rain rate conditioned on rain probability P0 = 1 - rain_threshold
+        # P(R > r) = P0 * exp(-r / r_scale) = 0.0001 at r = rain_rate_001
         rain_threshold = 0.97  # 3% rain probability
+        p0 = 1.0 - rain_threshold
+        r_scale = rain_rate_001 / np.log(p0 / 0.0001) if rain_rate_001 > 0 else 0.0
+        rain_rates = np.zeros(n_samples)
+
         rainy = probabilities > rain_threshold
-        rain_probs = (probabilities[rainy] - rain_threshold) / (1 - rain_threshold)
-        rain_rates[rainy] = -r_scale * np.log(1 - rain_probs * 0.9999 + 1e-10)
+        if np.any(rainy) and r_scale > 0.0:
+            rain_probs = (probabilities[rainy] - rain_threshold) / p0
+            rain_rates[rainy] = -r_scale * np.log(np.maximum(1.0 - rain_probs, 1e-12))
         rain_rates = np.clip(rain_rates, 0, 200)
         
         # Calculate fade attenuation for each sample
@@ -1300,49 +1378,47 @@ class FadeDynamicsAnalyzer:
             'outage_fraction': total_outage / total_time,
         }
     
-    def compute_fade_exceedance(self, freq_ghz=12.0, elevation_deg=45.0,
-                                 rain_rate_001=42.0, station_height_km=0.0,
-                                 rain_height_km=3.0, pol_tilt_deg=45.0):
-        """Fade depth vs. percentage of time exceeded (P.618-14 §2.2.1.1)."""
-        # ITU-R P.618-14: time percentages from 0.001% to 50%
-        percentages = np.array([50, 30, 20, 10, 5, 3, 2, 1, 0.5, 0.3, 0.2, 
-                                0.1, 0.05, 0.03, 0.02, 0.01, 0.005, 0.003, 0.001])
-        
-        # Rain rate scaling: R(p) = R(0.01) * (p/0.01)^(-0.655 + 0.033*ln(p) - ...)
-        # Simplified ITU-R P.837 scaling from 0.01% reference
-        attn_001 = self.link_calc.calculate_rain_attenuation(
-            freq_ghz, elevation_deg, rain_rate_001,
-            polarization_tilt_deg=pol_tilt_deg,
-            station_height_km=station_height_km,
-            rain_height_km=rain_height_km)
-        
-        # ITU-R P.618-14 Eq. (10): scaling from A(0.01%)
+    def compute_fade_exceedance(
+        self,
+        freq_ghz=12.0,
+        elevation_deg=45.0,
+        rain_rate_001=42.0,
+        station_height_km=0.0,
+        rain_height_km=3.0,
+        pol_tilt_deg=45.0,
+    ):
+        '''Fade depth vs. percentage of time exceeded (ITU-R P.618-13/14 §2.2.1.1).'''
+        percentages = np.array(
+            [50, 30, 20, 10, 5, 3, 2, 1, 0.5, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.01, 0.005, 0.003, 0.001]
+        )
+        attn_001 = float(
+            self.link_calc.calculate_rain_attenuation(
+                freq_ghz,
+                elevation_deg,
+                rain_rate_001,
+                polarization_tilt_deg=pol_tilt_deg,
+                station_height_km=station_height_km,
+                rain_height_km=rain_height_km,
+            )
+        )
+        if not np.isfinite(attn_001) or attn_001 <= 0.0:
+            return {
+                'percentages': percentages,
+                'fade_depths_db': np.zeros_like(percentages, dtype=float),
+                'attenuation_001_pct': 0.0,
+            }
+
         fade_depths = []
         for p in percentages:
-            if p >= 1:
-                # Low fade regime
-                C0 = 0.12
-                beta = 0.55 if p >= 5 else 0.7
-                ratio = C0 * (p / 0.01)**(-((0.655 + 0.033 * np.log(p) - 
-                         0.045 * np.log(attn_001 + 0.001) - beta * (1 - p) * 
-                         np.sin(np.radians(elevation_deg)))))
-            else:
-                # ITU-R P.618 Eq. (10) for p < 1%
-                beta_val = 0.0
-                if p < 1 and attn_001 >= 0.01:
-                    beta_val = -0.005 * (np.log10(p) + 2)
-                    
-                C1 = 0.12 + 0.4 * (1 - np.cos(2 * np.arctan(
-                    1e-7 * (rain_rate_001**0.7) * (freq_ghz**0.19))))
-                ratio = C1 * (p / 0.01) ** (-(0.655 + 0.033 * np.log(p) - 
-                         0.045 * np.log(attn_001 + 0.001) + beta_val))
-            
-            fade_db = attn_001 * max(ratio, 0)
+            # ITU-R P.618-13 §2.2.1.1: beta = 0 for p >= 1% or mid-latitudes (|lat| >= 36 deg)
+            # No 0.12 prefactor; exact A_p = A_001 at p = 0.01%
+            exp_term = 0.655 + 0.033 * np.log(p) - 0.045 * np.log(max(attn_001, 0.01))
+            ratio = (p / 0.01) ** (-exp_term)
+            fade_db = attn_001 * max(float(ratio), 0.0)
             fade_depths.append(fade_db)
-        
         return {
             'percentages': percentages,
-            'fade_depths_db': np.array(fade_depths),
+            'fade_depths_db': np.array(fade_depths, dtype=float),
             'attenuation_001_pct': attn_001,
         }
 
@@ -1375,99 +1451,92 @@ class MasengBakkenSimulator:
         zones = self.params['climate_zones']
         return zones.get(climate_zone, zones['K'])
     
-    def synthesize(self, duration_hours=6, dt=1.0,
-                   freq_ghz=12.0, elevation_deg=30.0,
-                   rain_rate_001=42.0, climate_zone='K',
-                   station_height_km=0.0, rain_height_km=3.0,
-                   pol_tilt_deg=45.0, link_margin_db=10.0,
-                   seed=None, force_rain_prob=None):
-        """Synthesize a rain fade time series and compute outage statistics."""
+    def synthesize(
+        self,
+        duration_hours=6,
+        dt=1.0,
+        freq_ghz=12.0,
+        elevation_deg=30.0,
+        rain_rate_001=42.0,
+        climate_zone='K',
+        station_height_km=0.0,
+        rain_height_km=3.0,
+        pol_tilt_deg=45.0,
+        link_margin_db=10.0,
+        seed=None,
+        force_rain_prob=None,
+    ):
+        '''Synthesize a continuous Maseng-Bakken rain fade time series calibrated to A_001 at 0.01% exceedance.'''
         if seed is not None:
             np.random.seed(seed)
-        
-        n_samples = int(duration_hours * 3600 / dt)
+        n_samples = max(int(duration_hours * 3600 / dt), 2)
         time_sec = np.arange(n_samples) * dt
-        
-        # ── Step 1: Get Maseng-Bakken parameters ──
         beta = self._get_beta(freq_ghz)
         climate = self._get_climate_params(climate_zone)
         sigma_ln = climate['sigma_ln']
-        
-        # Correlation coefficient for AR(1)
         rho = np.exp(-dt / beta)
-        
-        # ── Step 2: Generate correlated Gaussian process x(t) ──
-        # x(t+dt) = rho * x(t) + sqrt(1 - rho^2) * w(t)
+
         x = np.zeros(n_samples)
         x[0] = np.random.normal(0, 1)
-        innovation_scale = np.sqrt(1 - rho ** 2)
-        
+        innovation_scale = np.sqrt(max(1.0 - rho ** 2, 0.0))
         white_noise = np.random.normal(0, 1, n_samples)
         for i in range(1, n_samples):
             x[i] = rho * x[i - 1] + innovation_scale * white_noise[i]
-        
-        # ── Step 3: Non-linear transform to rain attenuation ──
-        # A(t) = A_001 * 10^(sigma_ln * Φ^-1(U(x(t))) / 20)
-        # Simplified: use threshold to model rain on/off
-        
-        # Compute baseline attenuation A_001 from link budget
-        A_001 = self.link_calc.calculate_rain_attenuation(
-            freq_ghz, elevation_deg, rain_rate_001,
-            polarization_tilt_deg=pol_tilt_deg,
-            station_height_km=station_height_km,
-            rain_height_km=rain_height_km)
-        
-        if A_001 <= 0:
-            A_001 = 1.0  # Fallback
-        
-        # Rain occurrence threshold
-        if force_rain_prob is not None:
-            # Inverse CDF (ppf) of (1 - prob) gives the threshold
-            import scipy.stats as stats
-            rain_threshold = stats.norm.ppf(1.0 - force_rain_prob)
+
+        if rain_rate_001 <= 0.0:
+            A_001 = 0.0
         else:
-            rain_threshold = 1.88  # Gaussian quantile for ~97th percentile (3% rain)
-        
-        # Map Gaussian process to attenuation
+            A_001 = float(
+                self.link_calc.calculate_rain_attenuation(
+                    freq_ghz,
+                    elevation_deg,
+                    rain_rate_001,
+                    polarization_tilt_deg=pol_tilt_deg,
+                    station_height_km=station_height_km,
+                    rain_height_km=rain_height_km,
+                )
+            )
+            if not np.isfinite(A_001) or A_001 < 0.0:
+                A_001 = 0.0
+
+        if force_rain_prob is not None:
+            from scipy import stats
+
+            rain_threshold = float(stats.norm.ppf(1.0 - force_rain_prob))
+        else:
+            rain_threshold = 1.88
+
         attenuation = np.zeros(n_samples)
         rain_rate = np.zeros(n_samples)
-        
-        rainy_mask = x > rain_threshold
+        rainy_mask = (x > rain_threshold) & (A_001 > 0.0)
         if np.any(rainy_mask):
-            # Map exceedance above threshold to fade depth
-            # Uses lognormal mapping: fade grows exponentially with x
+            # Continuous mapping: A(rain_threshold+) = 0 dB, A(z_001=3.7190) = A_001 exactly
             excess = x[rainy_mask] - rain_threshold
-            # A = A_001 * 10^(sigma_ln * excess / 10)
-            attenuation[rainy_mask] = A_001 * np.power(10, sigma_ln * excess / 10.0)
-            attenuation = np.clip(attenuation, 0, A_001 * 10)  # Cap at 10x baseline
-            
-            # Corresponding rain rates (inverse of attenuation model)
+            u_001 = max(3.7190164854556804 - rain_threshold, 0.5)
+            denom = np.expm1(sigma_ln * u_001)
+            att_vals = A_001 * np.expm1(sigma_ln * excess) / denom
+            attenuation[rainy_mask] = np.clip(att_vals, 0.0, A_001 * 5.0)
             rain_rate[rainy_mask] = rain_rate_001 * np.power(
-                np.clip(attenuation[rainy_mask] / max(A_001, 0.01), 0.01, 100), 0.8)
-        
-        # ── Step 4: Fade slope (dA/dt) ──
+                np.clip(attenuation[rainy_mask] / A_001, 0.0, 100.0), 0.8
+            )
+
         fade_slope = np.gradient(attenuation, dt)
-        
-        # ── Step 5: Event detection with hysteresis ──
         events = self._detect_events(attenuation, link_margin_db, dt)
-        
-        # ── Step 6: Statistics ──
-        total_outage_sec = np.sum(attenuation > link_margin_db) * dt
-        availability = 100.0 * (1.0 - total_outage_sec / (duration_hours * 3600))
-        
-        # CCDF of attenuation
-        ccdf_thresholds = np.linspace(0, np.max(attenuation) * 1.1 + 0.1, 200)
-        ccdf_values = np.array([
-            100.0 * np.mean(attenuation > th) for th in ccdf_thresholds])
-        
-        # Fade duration CDF
+        total_sec = max(duration_hours * 3600.0, dt * n_samples)
+        total_outage_sec = float(np.sum(attenuation > link_margin_db) * dt)
+        availability = 100.0 * (1.0 - total_outage_sec / total_sec)
+        ccdf_thresholds = np.linspace(0, float(np.max(attenuation)) * 1.1 + 0.1, 200)
+        ccdf_values = np.array(
+            [100.0 * np.mean(attenuation > th) for th in ccdf_thresholds]
+        )
+
         if len(events['durations_sec']) > 0:
             sorted_dur = np.sort(events['durations_sec'])
             dur_cdf = np.arange(1, len(sorted_dur) + 1) / len(sorted_dur)
         else:
             sorted_dur = np.array([0])
             dur_cdf = np.array([0])
-        
+
         return {
             'time_sec': time_sec,
             'time_hours': time_sec / 3600.0,
@@ -1482,8 +1551,11 @@ class MasengBakkenSimulator:
             'availability_pct': availability,
             'total_outage_sec': total_outage_sec,
             'max_attenuation_db': float(np.max(attenuation)),
-            'mean_attenuation_rain_db': float(
-                np.mean(attenuation[attenuation > 0.01])) if np.any(attenuation > 0.01) else 0.0,
+            'mean_attenuation_rain_db': (
+                float(np.mean(attenuation[attenuation > 0.01]))
+                if np.any(attenuation > 0.01)
+                else 0.0
+            ),
             'ccdf_thresholds': ccdf_thresholds,
             'ccdf_values': ccdf_values,
             'fade_dur_sorted': sorted_dur,
@@ -1555,16 +1627,20 @@ class RegulatoryComplianceChecker:
         self.eirp_masks = EIRP_DENSITY_MASKS
     
     def get_pfd_limit(self, freq_ghz, elevation_deg, is_gso=True):
-        """ITU PFD limit for the given frequency and elevation (Art. 21 Table 21-4)."""
-        sin2_elev = np.sin(np.radians(elevation_deg))**2
-        
+        '''ITU PFD limit in dBW/m^2/4kHz using ITU RR Art. 21 Table 21-4 piecewise-linear 5-25 deg ramp.'''
+        el = float(elevation_deg)
         if is_gso:
             limits = self.pfd_limits['gso_limits']
             for (f_min, f_max), limit_data in limits.items():
                 if f_min <= freq_ghz <= f_max:
-                    pfd_low = limit_data['pfd_low']
-                    pfd_high = limit_data['pfd_high']
-                    pfd_limit = pfd_low + (pfd_high - pfd_low) * sin2_elev
+                    pfd_low = float(limit_data['pfd_low'])
+                    pfd_high = float(limit_data['pfd_high'])
+                    if el <= 5.0:
+                        pfd_limit = pfd_low
+                    elif el >= 25.0:
+                        pfd_limit = pfd_high
+                    else:
+                        pfd_limit = pfd_low + (pfd_high - pfd_low) * (el - 5.0) / 20.0
                     return {
                         'pfd_limit_dbw_m2_4khz': pfd_limit,
                         'band_name': limit_data['name'],
@@ -1578,12 +1654,12 @@ class RegulatoryComplianceChecker:
             for (f_min, f_max), limit_data in limits.items():
                 if f_min <= freq_ghz <= f_max:
                     return {
-                        'pfd_limit_dbw_m2_4khz': limit_data['pfd_limit'],
+                        'pfd_limit_dbw_m2_4khz': float(limit_data['pfd_limit']),
                         'band_name': limit_data['name'],
                         'freq_range': (f_min, f_max),
                         'is_gso': False,
                     }
-        
+
         return {
             'pfd_limit_dbw_m2_4khz': -150.0,
             'band_name': f'Default ({freq_ghz:.1f} GHz)',
@@ -1629,20 +1705,31 @@ class RegulatoryComplianceChecker:
             'is_gso': is_gso,
         }
     
-    def compute_pfd_vs_elevation(self, eirp_dbw, distance_km, bandwidth_hz,
-                                   freq_ghz, is_gso=True):
-        """PFD and limits across all elevation angles (for plotting)."""
+    def compute_pfd_vs_elevation(self, eirp_dbw, distance_km, bandwidth_hz, freq_ghz, is_gso=True):
+        '''PFD and limits across all elevation angles with geometrically varying slant range d(el).'''
+        from .constants import EARTH_SEMI_MAJOR, EARTH_MU, EARTH_ROTATION_RATE
+
         elevations = np.linspace(5, 90, 86)
         pfd_actuals = np.zeros_like(elevations)
         pfd_limits = np.zeros_like(elevations)
         margins = np.zeros_like(elevations)
-        
+
+        Re = EARTH_SEMI_MAJOR
+        if is_gso:
+            Rs = (EARTH_MU / (EARTH_ROTATION_RATE ** 2)) ** (1.0 / 3.0)
+        else:
+            # Infer orbital altitude from reference distance (at least 200 km)
+            alt_est = max(float(distance_km) * 0.7 if float(distance_km) > 2000 else float(distance_km), 200.0)
+            Rs = Re + alt_est
+
         for i, elev in enumerate(elevations):
-            pfd_actuals[i] = self.calculate_pfd_per_4khz(eirp_dbw, distance_km, bandwidth_hz)
+            sin_e = float(np.sin(np.radians(elev)))
+            d_el = float(np.sqrt((Re * sin_e) ** 2 + Rs ** 2 - Re ** 2) - Re * sin_e)
+            pfd_actuals[i] = self.calculate_pfd_per_4khz(eirp_dbw, d_el, bandwidth_hz)
             limit = self.get_pfd_limit(freq_ghz, elev, is_gso)
             pfd_limits[i] = limit['pfd_limit_dbw_m2_4khz']
             margins[i] = pfd_limits[i] - pfd_actuals[i]
-        
+
         return {
             'elevations': elevations,
             'pfd_actuals': pfd_actuals,
@@ -1656,12 +1743,20 @@ class RegulatoryComplianceChecker:
         mask_data = self.eirp_masks.get(mask_type, self.eirp_masks['standard_earth_station'])
         segments = mask_data['segments']
         
-        theta_full = np.linspace(0.5, 180, 1000)
+        theta_start = float(segments[0]['theta_min']) if segments else 0.5
+        theta_end = float(segments[-1]['theta_max']) if segments else 180.0
+        theta_full = np.linspace(theta_start, theta_end, 1000)
         eirp_limit = np.zeros_like(theta_full)
-        
+
+        last_idx = len(segments) - 1
         for i, theta in enumerate(theta_full):
-            for seg in segments:
-                if seg['theta_min'] <= theta < seg['theta_max']:
+            for idx_seg, seg in enumerate(segments):
+                in_seg = (
+                    seg['theta_min'] <= theta <= seg['theta_max']
+                    if idx_seg == last_idx
+                    else seg['theta_min'] <= theta < seg['theta_max']
+                )
+                if in_seg:
                     if seg['B'] > 0:
                         eirp_limit[i] = seg['A'] - seg['B'] * np.log10(max(theta, 0.1))
                     else:
@@ -1685,15 +1780,14 @@ class InterferenceCalculator:
         self.asi_params = ADJACENT_SATELLITE_PARAMS
 
     # -- ITU-R S.465-6 reference antenna pattern -----------------------------
-    def itu_s465_gain(self, theta_deg, antenna_diameter_m, frequency_ghz):
+    def itu_s465_gain(self, theta_deg, antenna_diameter_m, frequency_ghz, efficiency=0.65):
         """Off-axis gain in dBi per ITU-R S.465-6."""
         theta = np.atleast_1d(np.asarray(theta_deg, dtype=float))
         wavelength_m = C_LIGHT / (frequency_ghz * 1e9)
         d_over_lambda = antenna_diameter_m / wavelength_m
 
-        # Peak gain  (η ≈ 0.65)
-        efficiency = 0.65
-        g_max = 10 * np.log10(efficiency * (np.pi * d_over_lambda) ** 2)
+        # Peak gain
+        g_max = 10 * np.log10(max(float(efficiency), 1e-6) * (np.pi * d_over_lambda) ** 2)
 
         # First-sidelobe plateau
         g1 = 2.0 + 15.0 * np.log10(d_over_lambda)
@@ -1738,9 +1832,11 @@ class InterferenceCalculator:
             band = self._detect_band(freq_ghz)
             interferer_eirp_dbw = self.asi_params['interferer_eirp_dbw'].get(band, wanted_eirp)
 
-        # Receive antenna on-axis and off-axis gain
-        g_rx_on = self.itu_s465_gain(0.0, ant_diam, freq_ghz)
-        g_rx_off = self.itu_s465_gain(orbital_spacing_deg, ant_diam, freq_ghz)
+        # Receive antenna on-axis and off-axis gain (with topocentric spacing factor)
+        eff = params.get('gs_antenna_efficiency', 0.65)
+        topo_factor = float(self.asi_params.get('topocentric_correction', 1.1))
+        g_rx_on = self.itu_s465_gain(0.0, ant_diam, freq_ghz, efficiency=eff)
+        g_rx_off = self.itu_s465_gain(orbital_spacing_deg * topo_factor, ant_diam, freq_ghz, efficiency=eff)
 
         # Discrimination: the difference in receive gain
         discrimination = g_rx_on - g_rx_off        # positive, dB

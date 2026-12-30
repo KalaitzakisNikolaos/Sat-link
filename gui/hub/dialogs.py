@@ -34,11 +34,19 @@ def edit_base_station(mw, index):
             mw._refresh_combos()
             mw._refresh_hub_lists()
             mw._rebuild_3d_visibility_panel()
+            mw._sync_from_selection()
+            mw.calculate_complete_link()
             mw.statusBar().showMessage(f"Base Station '{bs.name}' updated")
 
 
 def delete_base_station(mw, index):
     if 0 <= index < len(mw.base_stations):
+        if len(mw.base_stations) <= 1:
+            QMessageBox.warning(
+                mw, "Cannot Delete",
+                "At least one base station must remain configured."
+            )
+            return
         bs = mw.base_stations[index]
         reply = QMessageBox.question(mw, "Delete Base Station",
             f"Delete '{bs.name}'?",
@@ -48,6 +56,8 @@ def delete_base_station(mw, index):
             mw._refresh_combos()
             mw._refresh_hub_lists()
             mw._rebuild_3d_visibility_panel()
+            mw._sync_from_selection()
+            mw.calculate_complete_link()
             mw.statusBar().showMessage(f"Base Station '{bs.name}' deleted")
 
 
@@ -83,6 +93,12 @@ def edit_satellite(mw, index):
 
 def delete_satellite(mw, index):
     if 0 <= index < len(mw.satellite_configs):
+        if len(mw.satellite_configs) <= 1:
+            QMessageBox.warning(
+                mw, "Cannot Delete",
+                "At least one satellite must remain configured."
+            )
+            return
         sat = mw.satellite_configs[index]
         reply = QMessageBox.question(mw, "Delete Satellite",
             f"Delete '{sat.name}'?",
@@ -92,6 +108,8 @@ def delete_satellite(mw, index):
             mw._refresh_combos()
             mw._refresh_hub_lists()
             mw._rebuild_3d_visibility_panel()
+            mw._sync_from_selection()
+            mw.calculate_complete_link()
             mw.statusBar().showMessage(f"Satellite '{sat.name}' deleted")
 
 

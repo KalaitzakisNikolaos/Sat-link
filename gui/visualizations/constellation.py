@@ -69,7 +69,7 @@ def _ideal_points(mod):
 
 
 def update_constellation(mw):
-    """Scatter received symbols over ideal reference points."""
+    '''Scatter received symbols over ideal reference points using proper Es/N0 = k * Eb/N0.'''
     ax = mw.constellation_canvas.axes
     ax.clear()
     ax.set_facecolor('#ffffff')
@@ -79,7 +79,6 @@ def update_constellation(mw):
 
     I_id, Q_id = ModulationPerformance.generate_constellation(mod, 1000)
 
-    # determine operating Eb/N0 from last calculation
     ebn0_db = 10.0
     subtitle = ''
     if hasattr(mw, 'last_results') and mw.last_results is not None:
@@ -90,19 +89,31 @@ def update_constellation(mw):
             ebn0_db = r['downlink']['downlink_ebn0_db']
         else:
             ebn0_db = r['total_ebn0_db']
-        subtitle = f"Eb/N\u2080 = {ebn0_db:.1f} dB"
+        subtitle = f'Eb/N₀ = {ebn0_db:.1f} dB'
 
-    sigma = 1.0 / np.sqrt(2 * 10 ** (ebn0_db / 10))
+    bits_per_sym = {
+        'BPSK': 1, 'QPSK': 2, '8PSK': 3,
+        '16QAM': 4, '16APSK': 4, '32APSK': 5, '64QAM': 6,
+    }.get(mod, 2)
+
+    ebn0_safe = float(ebn0_db) if np.isfinite(ebn0_db) else -20.0
+    ebn0_safe = float(np.clip(ebn0_safe, -30.0, 60.0))
+    esn0_lin = bits_per_sym * (10.0 ** (ebn0_safe / 10.0))
+    sigma = float(1.0 / np.sqrt(2.0 * esn0_lin))
+
     np.random.seed(None)
     I_rx = I_id + np.random.normal(0, sigma, len(I_id))
     Q_rx = Q_id + np.random.normal(0, sigma, len(Q_id))
 
-    ax.scatter(I_rx, Q_rx, alpha=0.5, s=12,
-               c='#2196F3', edgecolors='none', label='Received')
-
+    ax.scatter(
+        I_rx, Q_rx, alpha=0.5, s=12,
+        c='#2196F3', edgecolors='none', label='Received'
+    )
     I_ref, Q_ref = _ideal_points(mod)
-    ax.scatter(I_ref, Q_ref, alpha=1.0, s=80,
-               c='#FF5722', marker='x', linewidths=2, label='Ideal')
+    ax.scatter(
+        I_ref, Q_ref, alpha=1.0, s=80,
+        c='#FF5722', marker='x', linewidths=2, label='Ideal'
+    )
 
     ax.axhline(y=0, color='black', linestyle='--', alpha=0.3)
     ax.axvline(x=0, color='black', linestyle='--', alpha=0.3)
@@ -115,7 +126,9 @@ def update_constellation(mw):
     ax.set_aspect('equal')
     ax.legend(loc='upper right', fontsize=8)
 
-    lim = max(np.max(np.abs(I_rx)), np.max(np.abs(Q_rx)), 0.1) * 1.3
+    lim = max(float(np.max(np.abs(I_rx))), float(np.max(np.abs(Q_rx))), 0.1) * 1.3
+    if not np.isfinite(lim):
+        lim = 2.0
     ax.set_xlim([-lim, lim])
     ax.set_ylim([-lim, lim])
 

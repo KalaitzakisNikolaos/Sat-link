@@ -6,6 +6,8 @@ os.environ['QT_API'] = 'pyqt5'
 
 import pyvista as pv
 from pyvista import examples as pv_examples
+from gui.utils.qt_opengl_compat import apply_pyvistaqt_compat_patches
+apply_pyvistaqt_compat_patches()
 from pyvistaqt import QtInteractor
 from PyQt5.QtWidgets import QWidget, QVBoxLayout
 from models.constants import (EARTH_RADIUS, EARTH_SEMI_MAJOR, EARTH_SEMI_MINOR,
@@ -76,12 +78,26 @@ class Earth3DVisualization(QWidget):
     def _init_earth(self):
         # try pyvista's textured earth first
         try:
-            mesh = pv_examples.planets.load_earth(
-                radius=EARTH_SEMI_MAJOR, lat_resolution=80, lon_resolution=120)
+            if hasattr(pv_examples.planets, 'load_planet'):
+                mesh = pv_examples.planets.load_planet(
+                    'earth', radius=EARTH_SEMI_MAJOR,
+                    lat_resolution=80, lon_resolution=120)
+            else:
+                mesh = pv_examples.planets.load_earth(
+                    radius=EARTH_SEMI_MAJOR, lat_resolution=80, lon_resolution=120)
             tex = pv_examples.load_globe_texture()
-            # flip x,y so prime meridian lines up with +X
-            mesh.points[:, 0] *= -1
-            mesh.points[:, 1] *= -1
+            # Align prime meridian (u ~= 0.5) with +X across PyVista versions:
+            # older PyVista placed u=0 at +X (requiring X/Y flip), whereas
+            # newer PyVista (>=0.43) already places u=0.5 at +X.
+            tc = mesh.active_texture_coordinates
+            if tc is not None and len(tc) == len(mesh.points):
+                eq_px = np.where(
+                    (np.abs(mesh.points[:, 2]) < EARTH_SEMI_MAJOR * 0.25)
+                    & (mesh.points[:, 0] > EARTH_SEMI_MAJOR * 0.85)
+                )[0]
+                if len(eq_px) > 0 and float(np.median(tc[eq_px, 0])) < 0.25:
+                    mesh.points[:, 0] *= -1
+                    mesh.points[:, 1] *= -1
             mesh.points[:, 2] *= _OBLATE
             self.plotter.add_mesh(mesh, texture=tex, smooth_shading=True, name='earth')
         except Exception:
